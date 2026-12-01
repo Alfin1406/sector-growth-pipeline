@@ -1,194 +1,294 @@
 #!/usr/bin/env python3
-"""Ingest CSV Career Pages ke public.arza_career_pages."""
+# -*- coding: utf-8 -*-
+"""
+Career Pages ingestion ke public.arza_career_pages.
+HANYA 15 kolom standar CSV yang ditulis ke database.
+
+Mode default: validasi dan tampilkan jumlah data (dry-run).
+Gunakan --replace untuk mengganti seluruh isi tabel dengan isi 3 CSV.
+"""
 
 import argparse
-import hashlib
-import json
 import re
 import sys
-from datetime import datetime, timezone
+from datetime import date, datetime
 from pathlib import Path
 
 import pandas as pd
-from psycopg2.extras import Json
+from sqlalchemy import text
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from pipelines.common.db import get_engine_with_retry, upsert_records
+from pipelines.common.db import get_engine_with_retry
 
-UPSERT_SQL = """
-INSERT INTO public.arza_career_pages (
-    source, source_job_id, record_hash, job_title, company, sector, location,
-    salary, employment_type, work_mode, category, education, education_level,
-    experience, majors, skills, requirements, qualifications, documents,
-    description, job_description, additional_information, test_location,
-    placement_location, selection_stages, duration, date_posted, published_date,
-    deadline, announcement_date, application_period, job_url, application_url,
-    status, scraped_at, raw_data, created_at, updated_at
-) VALUES (
-    :source, :source_job_id, :record_hash, :job_title, :company, :sector, :location,
-    :salary, :employment_type, :work_mode, :category, :education, :education_level,
-    :experience, :majors, :skills, :requirements, :qualifications, :documents,
-    :description, :job_description, :additional_information, :test_location,
-    :placement_location, :selection_stages, :duration, :date_posted, :published_date,
-    :deadline, :announcement_date, :application_period, :job_url, :application_url,
-    :status, :scraped_at, :raw_data, :created_at, :updated_at
-)
-ON CONFLICT (source, record_hash) DO UPDATE SET
-    source_job_id = EXCLUDED.source_job_id,
-    job_title = EXCLUDED.job_title, company = EXCLUDED.company,
-    sector = EXCLUDED.sector, location = EXCLUDED.location,
-    salary = EXCLUDED.salary, employment_type = EXCLUDED.employment_type,
-    work_mode = EXCLUDED.work_mode, category = EXCLUDED.category,
-    education = EXCLUDED.education, education_level = EXCLUDED.education_level,
-    experience = EXCLUDED.experience, majors = EXCLUDED.majors,
-    skills = EXCLUDED.skills, requirements = EXCLUDED.requirements,
-    qualifications = EXCLUDED.qualifications, documents = EXCLUDED.documents,
-    description = EXCLUDED.description, job_description = EXCLUDED.job_description,
-    additional_information = EXCLUDED.additional_information,
-    test_location = EXCLUDED.test_location, placement_location = EXCLUDED.placement_location,
-    selection_stages = EXCLUDED.selection_stages, duration = EXCLUDED.duration,
-    date_posted = EXCLUDED.date_posted, published_date = EXCLUDED.published_date,
-    deadline = EXCLUDED.deadline, announcement_date = EXCLUDED.announcement_date,
-    application_period = EXCLUDED.application_period, job_url = EXCLUDED.job_url,
-    application_url = EXCLUDED.application_url, status = EXCLUDED.status,
-    scraped_at = EXCLUDED.scraped_at, raw_data = EXCLUDED.raw_data,
-    updated_at = EXCLUDED.updated_at
-"""
+
+CSV_FIELDS = [
+    "job_title",
+    "company",
+    "sector",
+    "location",
+    "date_posted",
+    "deadline",
+    "employment_type",
+    "education",
+    "experience",
+    "category",
+    "description",
+    "job_url",
+    "source",
+    "status",
+    "scraped_at",
+]
+
+EXPECTED_FILES = {
+    "Alkindo": "alkindo_jobs*.csv",
+    "BCA": "bca_jobs*.csv",
+    "BersamaBUMN": "bersamabumn_jobs*.csv",
+}
+
+TABLE = "public.arza_career_pages"
 
 
 def clean(value):
-    if value is None or pd.isna(value):
+    if value is None:
         return None
     value = str(value).strip()
-    return value or None
-
-
-def val(row, *keys):
-    return next((row[k] for k in keys if k in row and clean(row[k]) is not None), None)
-
-
-def parse_date(value):
-    value = clean(value)
-    if not value:
+    if not value or value.lower() in {
+        "nan", "none", "null", "n/a", "na", "-", 
+        "lowongan perusahaan tidak menampilkan",
+    }:
         return None
-    is_iso = bool(re.match(r"^\d{4}-\d{2}-\d{2}", value))
-    result = pd.to_datetime(value, errors="coerce", dayfirst=not is_iso, utc=True)
-    return None if pd.isna(result) else result.date()
+    return value
 
 
-def make_hash(source, source_id, url, title, company, location):
-    identity = clean(source_id) or clean(url) or "|".join(
-        clean(x) or "" for x in (title, company, location)
+def parse_date(value, field_name, file_name, row_number):
+    value = clean(value)
+    if value is None:
+        return None
+
+    # Normalisasi nama bulan Indonesia secara langsung (tanpa regex \b).
+    month_map = {
+        "januari": "January",
+        "februari": "February",
+        "maret": "March",
+        "april": "April",
+        "mei": "May",
+        "juni": "June",
+        "juli": "July",
+        "agustus": "August",
+        "september": "September",
+        "oktober": "October",
+        "november": "November",
+        "desember": "December",
+    }
+    normalized = value
+    for indo, english in month_map.items():
+        normalized = re.sub(indo, english, normalized, flags=re.IGNORECASE)
+
+    parsed = pd.to_datetime(normalized, errors="coerce", dayfirst=True)
+    if pd.isna(parsed):
+        raise ValueError(
+            f"{file_name} baris {row_number}: tanggal {field_name} "
+            f"tidak valid: {value!r}"
+        )
+    return parsed.date()
+
+
+def parse_datetime(value, file_name, row_number):
+    value = clean(value)
+    if value is None:
+        return None
+    parsed = pd.to_datetime(value, errors="coerce", utc=True)
+    if pd.isna(parsed):
+        raise ValueError(
+            f"{file_name} baris {row_number}: scraped_at tidak valid: {value!r}"
+        )
+    return parsed.to_pydatetime()
+
+
+def find_exactly_one(folder, pattern, source_label):
+    matches = sorted(p for p in folder.glob(pattern) if p.is_file())
+    if len(matches) != 1:
+        names = "\n".join(f"  - {p.name}" for p in matches) or "  (tidak ada)"
+        raise RuntimeError(
+            f"File untuk {source_label} harus tepat 1, ditemukan {len(matches)}:\n"
+            f"{names}\n"
+            "Pastikan hanya ada satu CSV terbaru untuk setiap sumber."
+        )
+    return matches[0]
+
+
+def load_one_csv(path, source_label):
+    df = pd.read_csv(
+        path,
+        sep=None,
+        engine="python",
+        encoding="utf-8-sig",
+        dtype=str,
+        keep_default_na=False,
     )
-    return hashlib.sha256(f"{source.lower()}|{identity.lower()}".encode()).hexdigest()
+    df.columns = [str(c).replace("\ufeff", "").strip() for c in df.columns]
 
+    if len(df.columns) != 15:
+        raise ValueError(
+            f"{path.name}: seharusnya tepat 15 kolom, ditemukan {len(df.columns)}.\n"
+            f"Kolom ditemukan: {df.columns.tolist()}"
+        )
 
-def normalize(row, now):
-    title = clean(val(row, "job_title", "title", "position"))
-    if not title:
-        return None  # Baris tanpa judul tidak layak menjadi record.
+    missing = [c for c in CSV_FIELDS if c not in df.columns]
+    if missing:
+        raise ValueError(f"{path.name}: kolom wajib tidak ada: {missing}")
 
-    source = clean(val(row, "source")) or "UNKNOWN"
-    company = clean(val(row, "company", "company_name"))
-    location = clean(val(row, "location"))
-    url = clean(val(row, "job_url", "url", "link"))
+    rows = []
+    for idx, raw in enumerate(df.to_dict(orient="records"), start=2):
+        row = {field: clean(raw.get(field)) for field in CSV_FIELDS}
 
-    raw_status = clean(val(row, "status"))
-    status = raw_status.upper() if raw_status else "UNKNOWN"
-    if status not in {"OPEN", "CLOSED", "UNKNOWN"}:
-        status = "UNKNOWN"
+        if not row["job_title"]:
+            raise ValueError(f"{path.name} baris {idx}: job_title kosong.")
+        if not row["job_url"]:
+            raise ValueError(f"{path.name} baris {idx}: job_url kosong.")
 
-    source_id = val(row, "source_job_id", "job_id", "id")
-    get = lambda *keys: clean(val(row, *keys))
+        # Status dibatasi pada tiga nilai standar. Nilai kosong/tidak dikenal
+        # disimpan sebagai UNKNOWN, bukan dibuang.
+        status = (row["status"] or "UNKNOWN").upper()
+        if status not in {"OPEN", "CLOSED", "UNKNOWN"}:
+            status = "UNKNOWN"
+        row["status"] = status
 
-    raw = {
-        k: (v.item() if hasattr(v, "item") else v)
-        for k, v in row.items()
-    }
-    raw = {k: (None if pd.isna(v) else v) for k, v in raw.items()}
+        row["source"] = row["source"] or source_label
+        row["date_posted"] = parse_date(
+            row["date_posted"], "date_posted", path.name, idx
+        )
+        row["deadline"] = parse_date(
+            row["deadline"], "deadline", path.name, idx
+        )
+        row["scraped_at"] = parse_datetime(row["scraped_at"], path.name, idx)
+        rows.append(row)
 
-    return {
-        "source": source,
-        "source_job_id": clean(source_id),
-        "record_hash": make_hash(source, source_id, url, title, company, location),
-        "job_title": title, "company": company, "sector": get("sector", "industry"),
-        "location": location, "salary": get("salary", "salary_range"),
-        "employment_type": get("employment_type", "job_type"),
-        "work_mode": get("work_mode"), "category": get("category"),
-        "education": get("education"), "education_level": get("education_level"),
-        "experience": get("experience"), "majors": get("majors"),
-        "skills": get("skills"), "requirements": get("requirements"),
-        "qualifications": get("qualifications"), "documents": get("documents"),
-        "description": get("description"), "job_description": get("job_description"),
-        "additional_information": get("additional_information"),
-        "test_location": get("test_location"), "placement_location": get("placement_location"),
-        "selection_stages": get("selection_stages"), "duration": get("duration"),
-        "date_posted": parse_date(val(row, "date_posted", "posting_date")),
-        "published_date": parse_date(val(row, "published_date")),
-        "deadline": parse_date(val(row, "deadline", "closing_date")),
-        "announcement_date": parse_date(val(row, "announcement_date")),
-        "application_period": get("application_period"),
-        "job_url": url, "application_url": get("application_url", "apply_url"),
-        "status": status,
-        "scraped_at": pd.to_datetime(get("scraped_at"), errors="coerce", utc=True).to_pydatetime()
-            if get("scraped_at") and not pd.isna(pd.to_datetime(get("scraped_at"), errors="coerce", utc=True))
-            else now,
-        "raw_data": Json(raw, dumps=lambda obj: json.dumps(obj, ensure_ascii=False, default=str)),
-        "created_at": now, "updated_at": now,
-    }
+    # Duplikasi URL dalam file yang sama tidak dihitung dua kali.
+    unique = {}
+    for row in rows:
+        key = (row["source"].strip().lower(), row["job_url"].strip().rstrip("/").lower())
+        unique[key] = row
 
+    if len(unique) != len(rows):
+        print(f"[INFO] {path.name}: {len(rows) - len(unique)} URL duplikat dihapus.")
 
-def discover_files(folder):
-    patterns = ("alkindo_jobs*.csv", "bca_jobs*.csv", "bersamabumn_jobs*.csv")
-    return sorted({p.resolve() for pattern in patterns for p in folder.rglob(pattern) if p.is_file()})
+    return list(unique.values())
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Ingest Career Pages ke Neon DB.")
-    parser.add_argument("--input-dir", default=str(PROJECT_ROOT / "raw_data" / "careerpages"))
-    parser.add_argument("--files", nargs="*", help="Path CSV spesifik.")
+    parser = argparse.ArgumentParser(
+        description="Ingest Career Pages dengan tepat 15 kolom."
+    )
+    parser.add_argument(
+        "--input-dir",
+        default=str(PROJECT_ROOT / "raw_data" / "careerpages"),
+    )
+    parser.add_argument(
+        "--replace",
+        action="store_true",
+        help="Hapus seluruh isi tabel lalu masukkan ulang data dari ketiga CSV.",
+    )
     args = parser.parse_args()
 
     folder = Path(args.input_dir).resolve()
-    files = [Path(p).resolve() for p in args.files] if args.files else discover_files(folder)
-    if not files:
-        raise FileNotFoundError(f"Tidak ditemukan CSV Career Pages di {folder}")
+    if not folder.is_dir():
+        raise FileNotFoundError(f"Folder CSV tidak ditemukan: {folder}")
 
-    print(f"File ditemukan: {len(files)}")
-    for path in files:
-        print(f" - {path.name}")
+    files = [
+        (label, find_exactly_one(folder, pattern, label))
+        for label, pattern in EXPECTED_FILES.items()
+    ]
+
+    print("=" * 68)
+    print("CAREER PAGES INGESTION - STRICT 15 COLUMNS")
+    print("=" * 68)
+    print(f"Folder: {folder}")
+    print(f"Tabel : {TABLE}")
+    print("Kolom :", len(CSV_FIELDS))
+    print("Mode  :", "REPLACE (hapus lalu isi ulang)" if args.replace else "DRY-RUN (tidak mengubah DB)")
+    print("\nCSV yang akan diproses:")
+
+    all_rows = []
+    for label, path in files:
+        rows = load_one_csv(path, label)
+        all_rows.extend(rows)
+        print(f" - {path.name}: {len(rows)} baris valid, 15 kolom")
+
+    # Cegah URL yang sama dari sumber yang sama terulang antar-file.
+    deduped = {}
+    for row in all_rows:
+        key = (row["source"].strip().lower(), row["job_url"].strip().rstrip("/").lower())
+        deduped[key] = row
+    if len(deduped) != len(all_rows):
+        print(f"[INFO] Duplikat lintas file: {len(all_rows) - len(deduped)}")
+    records = list(deduped.values())
+
+    print("\nRINGKASAN CSV")
+    print(f"Total baris valid : {len(records)}")
+    for status in ("OPEN", "CLOSED", "UNKNOWN"):
+        count = sum(r["status"] == status for r in records)
+        print(f"{status:8}: {count}")
+
+    if not args.replace:
+        print("\nDRY-RUN selesai. Database belum diubah.")
+        print("Jika jumlah CSV sudah benar, jalankan ulang dengan --replace.")
+        return
+
+    if not records:
+        raise RuntimeError("Tidak ada data. Tabel tidak jadi dikosongkan.")
+
+    # Hanya 15 kolom ini yang ditulis. Tidak ada record_hash/raw_data/
+    # created_at/updated_at atau kolom internal lain.
+    columns_sql = ", ".join(f'"{c}"' for c in CSV_FIELDS)
+    values_sql = ", ".join(f":{c}" for c in CSV_FIELDS)
+    insert_sql = text(
+        f"INSERT INTO {TABLE} ({columns_sql}) VALUES ({values_sql})"
+    )
 
     engine = get_engine_with_retry()
-    total_upsert, total_closed, total_invalid = 0, 0, 0
     try:
-        for path in files:
-            df = pd.read_csv(path, sep=None, engine="python", encoding="utf-8-sig")
-            now = datetime.now(timezone.utc)
-            records, closed, invalid = [], 0, 0
+        with engine.begin() as conn:
+            # Pastikan tabel memiliki kolom standar dan tidak ada kolom wajib
+            # tambahan tanpa default yang akan menggagalkan INSERT.
+            db_cols = conn.execute(text("""
+                SELECT column_name, is_nullable, column_default, is_identity
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = 'arza_career_pages'
+                ORDER BY ordinal_position
+            """)).mappings().all()
 
-            for row in df.to_dict(orient="records"):
-                record = normalize(row, now)
-                if record is None:
-                    invalid += 1
-                elif record["status"] == "CLOSED":
-                    closed += 1
-                else:  # OPEN dan UNKNOWN disimpan; UNKNOWN tidak dianggap lowongan aktif.
-                    records.append(record)
+            db_names = [c["column_name"] for c in db_cols]
+            missing_db = [c for c in CSV_FIELDS if c not in db_names]
+            if missing_db:
+                raise RuntimeError(
+                    f"Kolom standar belum ada di tabel Neon: {missing_db}"
+                )
 
-            count = upsert_records(engine, UPSERT_SQL, records) if records else 0
-            total_upsert += count
-            total_closed += closed
-            total_invalid += invalid
-            print(f"{path.name}: {len(df)} dibaca, {count} UPSERT, "
-                  f"{closed} CLOSED dilewati, {invalid} tanpa judul dilewati.")
+            extra_required = [
+                c["column_name"] for c in db_cols
+                if c["column_name"] not in CSV_FIELDS
+                and c["is_nullable"] == "NO"
+                and c["column_default"] is None
+                and c["is_identity"] == "NO"
+            ]
+            if extra_required:
+                raise RuntimeError(
+                    "Tabel masih memiliki kolom tambahan wajib tanpa default: "
+                    f"{extra_required}. Script berhenti agar tidak mengubah schema."
+                )
 
-        print("-" * 55)
-        print(f"Total UPSERT: {total_upsert}")
-        print(f"Total CLOSED dilewati: {total_closed}")
-        print(f"Total tanpa judul dilewati: {total_invalid}")
+            conn.execute(text(f"DELETE FROM {TABLE}"))
+            conn.execute(insert_sql, records)
+
+        print("\nINGESTION BERHASIL")
+        print(f"Total baris dimasukkan: {len(records)}")
+        print(f"Kolom yang ditulis    : {len(CSV_FIELDS)}")
+        print("Kolom tambahan        : tidak ada")
     finally:
         engine.dispose()
 

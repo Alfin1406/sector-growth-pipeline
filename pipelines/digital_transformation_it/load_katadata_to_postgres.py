@@ -1,7 +1,8 @@
+
 """Load Katadata Sector 3 insight data into PostgreSQL.
 
 Input : data/processed/katadata_enterprise_insight.csv
-Target: market_intelligence.atha_sector3_articles
+Target: public.atha_sector3_articles
 
 This loader preserves the `topic` and `subtopic` values produced by
 extract_enterprise_insight.py. It does not force all rows into
@@ -16,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
+from dotenv import load_dotenv
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import URL
 
@@ -23,9 +25,19 @@ from sqlalchemy.engine import URL
 # ---------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------
-PROJECT_ROOT = Path(__file__).resolve().parent 
-INPUT_FILE = PROJECT_ROOT / "data" / "processed" / "katadata_enterprise_insight.csv"
-TABLE_NAME = "atha_sector3_articles"
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+ENV_FILE = PROJECT_ROOT / ".env"
+
+load_dotenv(ENV_FILE)
+
+INPUT_FILE = (
+    Path(__file__).resolve().parent
+    / "data"
+    / "processed"
+    / "katadata_enterprise_insight.csv"
+)
+
+TABLE_NAME = "public.atha_sector3_articles"
 
 DB_HOST = os.getenv("POSTGRES_HOST")
 DB_PORT = int(os.getenv("POSTGRES_PORT", "5432"))
@@ -87,7 +99,7 @@ ON CONFLICT (url) DO UPDATE SET
     title = EXCLUDED.title,
     published_at = COALESCE(
         EXCLUDED.published_at,
-        {TABLE_NAME}.published_at 
+        {TABLE_NAME}.published_at
     ),
     channel = EXCLUDED.channel,
     source = EXCLUDED.source,
@@ -120,10 +132,80 @@ def scalar_or_none(value: Any) -> Any:
     return value
 
 
+def resolve_article_id_collisions(df: pd.DataFrame, conn) -> pd.DataFrame:
+    """
+    Replace article_id only when the ID is already used by
+    a different URL in the database or in the incoming CSV.
+    """
+    df = df.copy()
+
+    incoming_ids = (
+        df["article_id"]
+        .dropna()
+        .astype(str)
+        .str.strip()
+        .unique()
+        .tolist()
+    )
+
+    if not incoming_ids:
+        return df
+
+    existing_rows = conn.execute(
+        text(f"""
+            SELECT article_id, url
+            FROM {TABLE_NAME}
+            WHERE article_id = ANY(:article_ids)
+        """),
+        {"article_ids": incoming_ids},
+    ).mappings().all()
+
+    existing_id_to_url = {
+        str(row["article_id"]): str(row["url"]).strip()
+        for row in existing_rows
+    }
+
+    seen_ids = {}
+
+    for index, row in df.iterrows():
+        article_id = str(row["article_id"]).strip()
+        url = str(row["url"]).strip()
+
+        existing_url = existing_id_to_url.get(article_id)
+        previous_url = seen_ids.get(article_id)
+
+        database_collision = (
+            existing_url is not None and existing_url != url
+        )
+
+        csv_collision = (
+            previous_url is not None and previous_url != url
+        )
+
+        if database_collision or csv_collision:
+            new_id = generate_article_id(url)
+
+            print(
+                f"[WARNING] article_id collision: {article_id}"
+                f" | URL: {url}"
+                f" | New ID: {new_id}"
+            )
+
+            df.at[index, "article_id"] = new_id
+            article_id = new_id
+
+        seen_ids[article_id] = url
+
+    return df
+
+
 def main() -> None:
     print("=" * 68)
     print("LOAD KATADATA SECTOR 3 INSIGHT TO POSTGRESQL")
     print("=" * 68)
+
+    print(f"ENV file   : {ENV_FILE}")
+    print(f"ENV loaded : {ENV_FILE.exists()}")
 
     if not all([DB_HOST, DB_NAME, DB_USER, DB_PASSWORD]):
         raise RuntimeError(
@@ -149,12 +231,14 @@ def main() -> None:
     df["url"] = df["url"].astype("string").str.strip()
     df["title"] = df["title"].astype("string").str.strip()
     before = len(df)
+
     df = df[
         df["url"].notna()
         & df["url"].ne("")
         & df["title"].notna()
         & df["title"].ne("")
     ].copy()
+
     print(f"Invalid URL/title removed: {before - len(df)}")
 
     before = len(df)
@@ -165,10 +249,19 @@ def main() -> None:
     if "article_id" not in df.columns:
         df["article_id"] = df["url"].apply(generate_article_id)
     else:
-        needs_id = df["article_id"].isna() | df["article_id"].astype(str).str.strip().eq("")
-        df.loc[needs_id, "article_id"] = df.loc[needs_id, "url"].apply(generate_article_id)
+        df["article_id"] = df["article_id"].astype("string").str.strip()
 
-    # Preserve topic/subtopic from the insight CSV. Do not force topic=Enterprise Software.
+        needs_id = (
+            df["article_id"].isna()
+            | df["article_id"].eq("")
+        )
+
+        df.loc[needs_id, "article_id"] = (
+            df.loc[needs_id, "url"].apply(generate_article_id)
+        )
+
+    # Preserve topic/subtopic from the insight CSV.
+    # Do not force topic=Enterprise Software.
     for col in ["published_at", "scraped_at"]:
         df[col] = pd.to_datetime(df[col], errors="coerce")
 
@@ -177,12 +270,8 @@ def main() -> None:
         "topic", "subtopic", "event_type", "technology", "industry",
         "business_action", "impact", "insight_summary", "content_status", "scraped_at",
     ]
-    df = df[db_columns].copy()
 
-    records = [
-        {key: scalar_or_none(value) for key, value in record.items()}
-        for record in df.to_dict(orient="records")
-    ]
+    df = df[db_columns].copy()
 
     database_url = URL.create(
         drivername="postgresql+psycopg2",
@@ -193,21 +282,37 @@ def main() -> None:
         database=DB_NAME,
         query={"sslmode": DB_SSLMODE},
     )
+
     engine = create_engine(database_url, pool_pre_ping=True)
 
     try:
         with engine.begin() as conn:
             conn.execute(text(CREATE_TABLE_SQL))
 
+            # Resolve article_id collisions before inserting.
+            df = resolve_article_id_collisions(df, conn)
+
+            records = [
+                {
+                    key: scalar_or_none(value)
+                    for key, value in record.items()
+                }
+                for record in df.to_dict(orient="records")
+            ]
+
             # Use execute with a list of records for an efficient batch upsert.
             conn.execute(text(UPSERT_SQL), records)
 
         with engine.connect() as conn:
-            total = conn.execute(text(f"SELECT COUNT(*) FROM {TABLE_NAME}")).scalar_one()
+            total = conn.execute(
+                text(f"SELECT COUNT(*) FROM {TABLE_NAME}")
+            ).scalar_one()
+
             katadata_total = conn.execute(
                 text(f"SELECT COUNT(*) FROM {TABLE_NAME} WHERE source = :source"),
                 {"source": "Katadata"},
             ).scalar_one()
+
             topic_rows = conn.execute(
                 text(f"""
                     SELECT subtopic, COUNT(*) AS total
@@ -224,10 +329,13 @@ def main() -> None:
         print(f"Total DB rows  : {total}")
         print(f"Katadata rows  : {katadata_total}")
         print("\nKatadata category distribution (subtopic):")
+
         for row in topic_rows:
             print(f"  {row.subtopic or 'NULL'}: {row.total}")
+
         print(f"\nTable: {TABLE_NAME}")
         print(f"Database: {DB_NAME}")
+
     finally:
         engine.dispose()
 

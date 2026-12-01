@@ -1,201 +1,424 @@
+
 #!/usr/bin/env python3
-"""Ingest CSV Job Portals ke public.arza_job_portals."""
+"""
+Ingest Jobnesia + Magenta CSV ke public.arza_job_portals.
+
+Target tabel: 19 kolom.
+Koneksi: pipelines.common.db
+"""
+
+from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
-import json
+import re
 import sys
-from datetime import datetime, timezone
+from datetime import date, datetime
 from pathlib import Path
+from typing import Any
 
-import pandas as pd
-from psycopg2.extras import Json
+from sqlalchemy import text
 
+# Root project
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from pipelines.common.db import get_engine_with_retry, upsert_records
 
+
+MISSING_MARKER = "Lowongan perusahaan tidak menampilkan"
+
+CSV_COLUMNS = [
+    "source",
+    "job_title",
+    "company",
+    "sector",
+    "location",
+    "salary",
+    "employment_type",
+    "education_level",
+    "experience",
+    "skills",
+    "job_description",
+    "published_date",
+    "closing_date",
+    "job_url",
+]
+
+
 UPSERT_SQL = """
 INSERT INTO public.arza_job_portals (
-    source, source_job_id, record_hash, job_title, company, sector, location,
-    salary, employment_type, work_mode, category, education, education_level,
-    experience, majors, skills, requirements, qualifications, documents,
-    description, job_description, additional_information, test_location,
-    placement_location, selection_stages, duration, date_posted, published_date,
-    deadline, announcement_date, application_period, job_url, application_url,
-    status, scraped_at, raw_data, created_at, updated_at
-) VALUES (
-    :source, :source_job_id, :record_hash, :job_title, :company, :sector, :location,
-    :salary, :employment_type, :work_mode, :category, :education, :education_level,
-    :experience, :majors, :skills, :requirements, :qualifications, :documents,
-    :description, :job_description, :additional_information, :test_location,
-    :placement_location, :selection_stages, :duration, :date_posted, :published_date,
-    :deadline, :announcement_date, :application_period, :job_url, :application_url,
-    :status, :scraped_at, :raw_data, :created_at, :updated_at
+    source,
+    record_hash,
+    job_title,
+    company,
+    sector,
+    location,
+    salary,
+    employment_type,
+    education_level,
+    experience,
+    skills,
+    job_description,
+    published_date,
+    closing_date,
+    job_url,
+    scraped_at,
+    created_at,
+    updated_at
 )
-ON CONFLICT (source, record_hash) DO UPDATE SET
-    source_job_id = EXCLUDED.source_job_id,
+VALUES (
+    :source,
+    :record_hash,
+    :job_title,
+    :company,
+    :sector,
+    :location,
+    :salary,
+    :employment_type,
+    :education_level,
+    :experience,
+    :skills,
+    :job_description,
+    :published_date,
+    :closing_date,
+    :job_url,
+    NOW(),
+    NOW(),
+    NOW()
+)
+ON CONFLICT (source, record_hash)
+DO UPDATE SET
     job_title = EXCLUDED.job_title,
     company = EXCLUDED.company,
     sector = EXCLUDED.sector,
     location = EXCLUDED.location,
     salary = EXCLUDED.salary,
     employment_type = EXCLUDED.employment_type,
-    work_mode = EXCLUDED.work_mode,
-    category = EXCLUDED.category,
-    education = EXCLUDED.education,
     education_level = EXCLUDED.education_level,
     experience = EXCLUDED.experience,
-    majors = EXCLUDED.majors,
     skills = EXCLUDED.skills,
-    requirements = EXCLUDED.requirements,
-    qualifications = EXCLUDED.qualifications,
-    documents = EXCLUDED.documents,
-    description = EXCLUDED.description,
     job_description = EXCLUDED.job_description,
-    additional_information = EXCLUDED.additional_information,
-    test_location = EXCLUDED.test_location,
-    placement_location = EXCLUDED.placement_location,
-    selection_stages = EXCLUDED.selection_stages,
-    duration = EXCLUDED.duration,
-    date_posted = EXCLUDED.date_posted,
     published_date = EXCLUDED.published_date,
-    deadline = EXCLUDED.deadline,
-    announcement_date = EXCLUDED.announcement_date,
-    application_period = EXCLUDED.application_period,
+    closing_date = EXCLUDED.closing_date,
     job_url = EXCLUDED.job_url,
-    application_url = EXCLUDED.application_url,
-    status = EXCLUDED.status,
-    scraped_at = EXCLUDED.scraped_at,
-    raw_data = EXCLUDED.raw_data,
-    updated_at = EXCLUDED.updated_at
+    scraped_at = NOW(),
+    updated_at = NOW()
 """
 
-def val(row, *keys):
-    for key in keys:
-        value = row.get(key)
-        if value is not None and not pd.isna(value) and str(value).strip():
-            return value
-    return None
 
-def clean(value):
-    if value is None or pd.isna(value):
+def clean_value(value: Any) -> str | None:
+    if value is None:
         return None
+
     value = str(value).strip()
-    return value or None
 
-def parse_date(value):
-    value = clean(value)
+    if not value or value.casefold() in {"nan", "none", "null"}:
+        return None
+
+    # Marker dipertahankan sebagai teks.
+    return value
+
+
+def parse_date(value: Any) -> date | None:
+    value = clean_value(value)
+
     if not value:
         return None
-    dt = pd.to_datetime(value, errors="coerce", dayfirst=True, utc=True)
-    return None if pd.isna(dt) else dt.date()
 
-def parse_datetime(value, fallback):
-    value = clean(value)
-    if not value:
-        return fallback
-    dt = pd.to_datetime(value, errors="coerce", utc=True)
-    return fallback if pd.isna(dt) else dt.to_pydatetime()
+    # Marker tidak dapat disimpan dalam kolom DATE.
+    if value.casefold() == MISSING_MARKER.casefold():
+        return None
 
-def json_value(row):
-    safe = {}
-    for key, value in row.items():
-        if value is None or (not isinstance(value, (dict, list)) and pd.isna(value)):
-            safe[str(key)] = None
-        elif hasattr(value, "item"):
-            safe[str(key)] = value.item()
-        else:
-            safe[str(key)] = value
-    return Json(safe, dumps=lambda obj: json.dumps(obj, ensure_ascii=False, default=str))
+    # Format ISO: YYYY-MM-DD
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        try:
+            return date.fromisoformat(value)
+        except ValueError:
+            print(f"[PERINGATAN] Tanggal tidak valid: {value}")
+            return None
 
-def make_hash(source, source_id, url, title, company, location):
-    identity = clean(source_id) or clean(url)
-    if not identity:
-        identity = "|".join([clean(title) or "", clean(company) or "", clean(location) or ""])
-    raw = f"{(clean(source) or 'UNKNOWN').lower()}|{identity.lower()}"
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    # Format tanggal umum
+    formats = (
+        "%d/%m/%Y",
+        "%d-%m-%Y",
+        "%Y/%m/%d",
+        "%d %B %Y",
+        "%d %b %Y",
+    )
 
-def discover_files(root: Path):
-    patterns = ("magenta_jobs*.csv", "jobnesia_jobs*.csv", "bersamabumn_jobs*.csv")
-    return sorted({p.resolve() for pattern in patterns for p in root.rglob(pattern)})
+    for fmt in formats:
+        try:
+            return datetime.strptime(value, fmt).date()
+        except ValueError:
+            continue
 
-def normalize(row, now):
-    title = clean(val(row, "job_title", "title", "position"))
-    if not title:
-        raise ValueError("Kolom job_title kosong.")
-    source = clean(val(row, "source")) or "UNKNOWN"
-    company = clean(val(row, "company", "company_name"))
-    location = clean(val(row, "location"))
-    url = clean(val(row, "job_url", "url", "link"))
-    status_text = clean(val(row, "status"))
-    status = status_text.upper() if status_text and status_text.upper() in {"OPEN", "CLOSED", "UNKNOWN"} else "UNKNOWN"
-    return {
-        "source": source,
-        "source_job_id": clean(val(row, "source_job_id", "job_id", "id")),
-        "record_hash": make_hash(source, val(row, "source_job_id", "job_id", "id"), url, title, company, location),
-        "job_title": title,
-        "company": company,
-        "sector": clean(val(row, "sector", "industry")),
-        "location": location,
-        "salary": clean(val(row, "salary", "salary_range")),
-        "employment_type": clean(val(row, "employment_type", "job_type")),
-        "work_mode": clean(val(row, "work_mode")),
-        "category": clean(val(row, "category")),
-        "education": clean(val(row, "education")),
-        "education_level": clean(val(row, "education_level")),
-        "experience": clean(val(row, "experience")),
-        "majors": clean(val(row, "majors")),
-        "skills": clean(val(row, "skills")),
-        "requirements": clean(val(row, "requirements")),
-        "qualifications": clean(val(row, "qualifications")),
-        "documents": clean(val(row, "documents")),
-        "description": clean(val(row, "description")),
-        "job_description": clean(val(row, "job_description")),
-        "additional_information": clean(val(row, "additional_information")),
-        "test_location": clean(val(row, "test_location")),
-        "placement_location": clean(val(row, "placement_location")),
-        "selection_stages": clean(val(row, "selection_stages")),
-        "duration": clean(val(row, "duration")),
-        "date_posted": parse_date(val(row, "date_posted", "posting_date")),
-        "published_date": parse_date(val(row, "published_date")),
-        "deadline": parse_date(val(row, "deadline", "closing_date")),
-        "announcement_date": parse_date(val(row, "announcement_date")),
-        "application_period": clean(val(row, "application_period")),
-        "job_url": url,
-        "application_url": clean(val(row, "application_url", "apply_url")),
-        "status": status,
-        "scraped_at": parse_datetime(val(row, "scraped_at"), now),
-        "raw_data": json_value(row),
-        "created_at": now,
-        "updated_at": now,
+    # Nama bulan dalam bahasa Indonesia
+    months = {
+        "januari": 1,
+        "februari": 2,
+        "maret": 3,
+        "april": 4,
+        "mei": 5,
+        "juni": 6,
+        "juli": 7,
+        "agustus": 8,
+        "september": 9,
+        "oktober": 10,
+        "november": 11,
+        "desember": 12,
     }
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--input-dir", default=str(PROJECT_ROOT / "raw_data" / "jobportal"))
-    parser.add_argument("--files", nargs="*", help="Path CSV spesifik; jika diisi, discovery otomatis tidak digunakan.")
-    args = parser.parse_args()
-    files = [Path(x).resolve() for x in args.files] if args.files else discover_files(Path(args.input_dir).resolve())
-    if not files:
-        raise FileNotFoundError(f"Tidak ditemukan CSV Job Portals di {args.input_dir}")
+    match = re.fullmatch(
+        r"(\d{1,2})\s+([a-z]+)\s+(\d{4})",
+        value.casefold()
+    )
 
-    engine = get_engine_with_retry()
-    total = 0
+    if match:
+        day, month_name, year = match.groups()
+        month = months.get(month_name)
+
+        if month:
+            try:
+                return date(int(year), month, int(day))
+            except ValueError:
+                pass
+
+    print(f"[PERINGATAN] Format tanggal tidak dikenali: {value}")
+    return None
+
+
+def make_record_hash(row: dict[str, Any]) -> str:
+    source = (row.get("source") or "").strip().casefold()
+
+    job_url = (
+        (row.get("job_url") or "")
+        .strip()
+        .rstrip("/")
+        .casefold()
+    )
+
+    if job_url:
+        identity = f"{source}|{job_url}"
+    else:
+        identity = "|".join([
+            source,
+            (row.get("job_title") or "").strip().casefold(),
+            (row.get("company") or "").strip().casefold(),
+            (row.get("location") or "").strip().casefold(),
+            str(row.get("published_date") or ""),
+        ])
+
+    return hashlib.sha256(
+        identity.encode("utf-8")
+    ).hexdigest()
+
+
+def resolve_csv_files(input_dir: Path) -> list[Path]:
+    patterns = (
+        "jobnesia_jobs*.csv",
+        "magenta_jobs*.csv",
+    )
+
+    files = []
+
+    for pattern in patterns:
+        files.extend(sorted(input_dir.glob(pattern)))
+
+    return list(dict.fromkeys(files))
+
+
+def read_csv_records(
+    csv_path: Path,
+) -> tuple[list[dict[str, Any]], int]:
+
+    records = []
+    skipped = 0
+
+    with csv_path.open(
+        "r",
+        encoding="utf-8-sig",
+        newline=""
+    ) as file:
+
+        reader = csv.DictReader(
+            file,
+            delimiter=";",
+            quotechar='"'
+        )
+
+        headers = reader.fieldnames or []
+
+        missing_columns = [
+            col for col in CSV_COLUMNS
+            if col not in headers
+        ]
+
+        if missing_columns:
+            raise ValueError(
+                f"{csv_path.name}: kolom CSV tidak lengkap: "
+                f"{missing_columns}. Kolom ditemukan: {headers}"
+            )
+
+        for raw in reader:
+
+            row = {
+                col: clean_value(raw.get(col))
+                for col in CSV_COLUMNS
+            }
+
+            if not row["source"]:
+                row["source"] = (
+                    csv_path.stem.split("_jobs")[0].upper()
+                )
+
+            if not row["job_title"]:
+                skipped += 1
+                continue
+
+            row["published_date"] = parse_date(
+                row["published_date"]
+            )
+
+            row["closing_date"] = parse_date(
+                row["closing_date"]
+            )
+
+            row["record_hash"] = make_record_hash(row)
+
+            records.append(row)
+
+    return records, skipped
+
+
+def main() -> int:
+
+    parser = argparse.ArgumentParser(
+        description="Ingest Jobnesia dan Magenta ke Neon DB."
+    )
+
+    parser.add_argument(
+        "--input-dir",
+        default=str(
+            PROJECT_ROOT / "raw_data" / "jobportal"
+        ),
+        help="Folder CSV Jobnesia dan Magenta",
+    )
+
+    args = parser.parse_args()
+
+    input_dir = Path(args.input_dir).expanduser()
+
+    if not input_dir.is_absolute():
+        input_dir = (PROJECT_ROOT / input_dir).resolve()
+    else:
+        input_dir = input_dir.resolve()
+
+    if not input_dir.is_dir():
+        print(f"[ERROR] Folder CSV tidak ditemukan: {input_dir}")
+        return 1
+
+    csv_files = resolve_csv_files(input_dir)
+
+    if not csv_files:
+        print("[ERROR] File Jobnesia atau Magenta tidak ditemukan.")
+        return 1
+
+    print("=" * 65)
+    print("INGEST JOB PORTALS - JOBNESIA + MAGENTA")
+    print("=" * 65)
+
+    print(f"Folder CSV: {input_dir}")
+
+    for csv_path in csv_files:
+        print(f" - {csv_path.name}")
+
+    engine = None
+
     try:
-        for path in files:
-            print(f"Membaca {path}")
-            df = pd.read_csv(path, sep=None, engine="python", encoding="utf-8-sig")
-            now = datetime.now(timezone.utc)
-            records = [normalize(row, now) for row in df.to_dict(orient="records")]
-            count = upsert_records(engine, UPSERT_SQL, records)
-            total += count
-            print(f"{path.name}: {len(df)} dibaca, {count} UPSERT.")
-        print(f"Total Job Portals: {total} baris UPSERT.")
+        print("\nMencoba koneksi ke Neon DB...")
+
+        engine = get_engine_with_retry(max_retries=5)
+
+        with engine.connect() as conn:
+            user_db = conn.execute(
+                text("SELECT current_user")
+            ).scalar()
+
+        print(f"User database: {user_db}")
+        print("Koneksi Neon berhasil!")
+
+        total_processed = 0
+        total_skipped = 0
+        total_upserted = 0
+
+        for csv_path in csv_files:
+
+            print(f"\nMembaca {csv_path}...")
+
+            records, skipped = read_csv_records(csv_path)
+
+            if records:
+                upserted = upsert_records(
+                    engine,
+                    UPSERT_SQL,
+                    records
+                )
+            else:
+                upserted = 0
+
+            total_processed += len(records)
+            total_skipped += skipped
+            total_upserted += upserted
+
+            print(
+                f"{csv_path.name}: "
+                f"{len(records)} dibaca, "
+                f"{upserted} UPSERT, "
+                f"{skipped} dilewati."
+            )
+
+        with engine.connect() as connection:
+            totals = connection.execute(
+                text("""
+                    SELECT
+                        source,
+                        COUNT(*) AS total
+                    FROM public.arza_job_portals
+                    GROUP BY source
+                    ORDER BY source
+                """)
+            ).fetchall()
+
+        print("\n" + "=" * 65)
+        print("HASIL INGESTION")
+        print("=" * 65)
+
+        print(f"Total dibaca       : {total_processed}")
+        print(f"Total UPSERT       : {total_upserted}")
+        print(f"Total dilewati     : {total_skipped}")
+
+        print("\nJumlah data di Neon:")
+
+        for source, count in totals:
+            print(f"- {source}: {count}")
+
+        print("=" * 65)
+        print("INGESTION SELESAI!")
+
+        return 0
+
+    except Exception as exc:
+        print(f"\n[ERROR] Ingestion gagal: {exc}")
+        return 1
+
     finally:
-        engine.dispose()
+        if engine is not None:
+            engine.dispose()
+
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
