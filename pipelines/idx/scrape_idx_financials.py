@@ -11,6 +11,9 @@ from curl_cffi import requests
 
 warnings.filterwarnings("ignore", category=UserWarning, module="openpyxl")
 
+IDX_REFERER_URL = (
+    "https://www.idx.co.id/en/listed-companies/financial-statements-and-annual-report/"
+)
 IDX_API_URL = "https://www.idx.co.id/primary/ListedCompany/GetFinancialReport"
 
 PERIODE_TO_KUARTAL = {
@@ -56,25 +59,38 @@ PROFIT_LABELS = [
     "Laba (rugi) tahun berjalan",
 ]
 
+# Jangan hardcode User-Agent agar tetap cocok dengan profil TLS impersonate curl_cffi
 API_HEADERS = {
     "Accept": "application/json, text/plain, */*",
     "Accept-Language": "en-US,en;q=0.9,id;q=0.8",
     "Origin": "https://www.idx.co.id",
-    "Referer": "https://www.idx.co.id/en/listed-companies/financial-statements-and-annual-report/",
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-    ),
+    "Referer": IDX_REFERER_URL,
 }
 
 EXCEL_HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-    ),
-    "Referer": "https://www.idx.co.id/",
     "Accept": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/octet-stream, */*",
+    "Accept-Language": "en-US,en;q=0.9,id;q=0.8",
+    "Referer": IDX_REFERER_URL,
 }
+
+
+def _create_warm_session() -> requests.Session:
+    """Buat session curl_cffi dengan profil Chrome terbaru dan warmup cookie ke halaman IDX."""
+    for profile in ("chrome", "chrome131", "chrome124"):
+        try:
+            sess = requests.Session(impersonate=profile)
+            sess.get(
+                IDX_REFERER_URL,
+                headers={
+                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                    "Accept-Language": "en-US,en;q=0.9,id;q=0.8",
+                },
+                timeout=30,
+            )
+            return sess
+        except Exception:
+            continue
+    return requests.Session(impersonate="chrome124")
 
 
 def _build_clean_idx_url(file_path: str) -> str:
@@ -84,7 +100,11 @@ def _build_clean_idx_url(file_path: str) -> str:
     return f"https://www.idx.co.id{quote(clean_path, safe='/:-_.~()')}"
 
 
-def fetch_financial_report_links(year: int = 2026, periode: str = "TW1") -> list[dict]:
+def fetch_financial_report_links(
+    year: int = 2026,
+    periode: str = "TW1",
+    session: requests.Session | None = None,
+) -> list[dict]:
     """Tahap 1 (in-memory): Ambil daftar URL Excel (.xlsx) laporan keuangan dari API IDX."""
     kuartal = PERIODE_TO_KUARTAL.get(periode, periode)
     params = {
@@ -96,14 +116,24 @@ def fetch_financial_report_links(year: int = 2026, periode: str = "TW1") -> list
         "kodeEmiten": "",
     }
 
+    sess = session or _create_warm_session()
     print(f"[*] Mengambil daftar tautan Excel IDX ({year} - {periode}/{kuartal})...")
-    resp = requests.get(
-        IDX_API_URL,
-        params=params,
-        headers=API_HEADERS,
-        impersonate="chrome124",
-        timeout=30,
-    )
+
+    resp = None
+    for attempt in range(1, 4):
+        resp = sess.get(
+            IDX_API_URL,
+            params=params,
+            headers=API_HEADERS,
+            timeout=30,
+        )
+        if resp.status_code == 200:
+            break
+        print(f"    [WARN] API IDX HTTP {resp.status_code}, retry {attempt}/3...")
+        time.sleep(random.uniform(5.0, 9.0))
+        if attempt < 3:
+            sess = _create_warm_session()
+
     resp.raise_for_status()
     data = resp.json()
     results = data.get("Results", data.get("data", []))
@@ -220,13 +250,11 @@ def parse_and_normalize_excel(
         "TotalEkuitas_PriorYear": ekui_pri,
     }
 
-    # Tetap wajib lolos 8 metrik neraca utama agar emiten yang sudah ada tidak hilang
     if any(raw_metrics[k] is None for k in METRIC_KEYS):
         return None
 
     normalized_metrics = {k: v * pengali for k, v in raw_metrics.items()}
 
-    # Ekstrak Revenue & Profit (nullable bila ada emiten yang tidak melaporkan salah satunya)
     rev_cur, rev_pri, prof_cur, prof_pri = _extract_profit_loss(xls)
     pl_metrics = {
         "Revenue_CurrentYear": rev_cur * pengali if rev_cur is not None else None,
@@ -259,13 +287,21 @@ def scrape_idx_financials(
     limit: int | None = None,
     batch_size: int = 25,
     on_batch: Callable[[list[dict]], None] | None = None,
+    prebuilt_links: list[dict] | None = None,
 ) -> list[dict]:
     """
     Menarik, mengekstrak, dan menormalisasi laporan keuangan IDX secara in-memory.
-    Melewati emiten yang sudah lengkap di Neon DB dan mendukung batch callback ke DB.
+    Jika prebuilt_links diberikan (mis. dari link_sumber di DB), langsung unduh Excel tanpa memanggil API list.
     """
     existing_emiten = existing_emiten or set()
-    all_links = fetch_financial_report_links(year=year, periode=periode)
+    session = _create_warm_session()
+
+    if prebuilt_links is not None:
+        all_links = prebuilt_links
+        print(f"[*] Menggunakan {len(all_links)} tautan Excel dari database (skip API IDX).")
+    else:
+        all_links = fetch_financial_report_links(year=year, periode=periode, session=session)
+
     pending = [row for row in all_links if row["KodeEmiten"] not in existing_emiten]
 
     print(
@@ -287,19 +323,19 @@ def scrape_idx_financials(
         content = None
         for attempt in range(1, 4):
             try:
-                time.sleep(random.uniform(4.0, 7.5))
-                resp = requests.get(
+                time.sleep(random.uniform(3.5, 6.5))
+                resp = session.get(
                     url_excel,
                     headers=EXCEL_HEADERS,
-                    impersonate="chrome124",
                     timeout=45,
                 )
                 if resp.status_code == 200 and b"PK" in resp.content[:4]:
                     content = resp.content
                     break
                 if resp.status_code == 403:
-                    print(f"    [WARN] {kode} 403 Cloudflare, retry {attempt}/3...")
-                    time.sleep(random.uniform(10.0, 15.0))
+                    print(f"    [WARN] {kode} 403 Cloudflare, refresh session & retry {attempt}/3...")
+                    time.sleep(random.uniform(8.0, 12.0))
+                    session = _create_warm_session()
                 else:
                     print(f"    [WARN] {kode} HTTP {resp.status_code}, retry {attempt}/3...")
             except Exception as e:
