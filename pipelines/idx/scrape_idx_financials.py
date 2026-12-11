@@ -38,6 +38,24 @@ METRIC_KEYS = [
     "TotalEkuitas_PriorYear",
 ]
 
+# Prioritaskan 1321000 lalu fallback ke varian sheet Laba Rugi XBRL IDX lainnya
+PROFIT_LOSS_SHEETS = ["1321000", "1311000", "1322000", "1312000"]
+
+REVENUE_LABELS = [
+    "Penjualan dan pendapatan usaha",
+    "Pendapatan usaha",
+    "Penjualan neto",
+    "Penjualan bersih",
+    "Pendapatan",
+]
+
+PROFIT_LABELS = [
+    "Jumlah laba (rugi)",
+    "Jumlah laba (rugi) dari operasi yang dilanjutkan",
+    "Laba (rugi) periode berjalan",
+    "Laba (rugi) tahun berjalan",
+]
+
 API_HEADERS = {
     "Accept": "application/json, text/plain, */*",
     "Accept-Language": "en-US,en;q=0.9,id;q=0.8",
@@ -123,10 +141,43 @@ def _to_float(val) -> float | None:
     return None if pd.isna(num) else float(num)
 
 
+def _extract_row_pair(df: pd.DataFrame, labels: list[str]) -> tuple[float | None, float | None]:
+    if df.shape[1] < 3:
+        return None, None
+    col0 = df[0].astype(str).str.strip()
+    for lbl in labels:
+        row = df[col0 == lbl]
+        if not row.empty:
+            cur = _to_float(row.iloc[0, 1])
+            pri = _to_float(row.iloc[0, 2])
+            if cur is not None or pri is not None:
+                return cur, pri
+    return None, None
+
+
+def _extract_profit_loss(
+    xls: pd.ExcelFile,
+) -> tuple[float | None, float | None, float | None, float | None]:
+    """Ekstrak Revenue & Profit (current & prior) dari sheet Laba Rugi (1321000 + fallback)."""
+    candidate_sheets = [s for s in PROFIT_LOSS_SHEETS if s in xls.sheet_names]
+    for s in xls.sheet_names:
+        if s.startswith("13") and s not in candidate_sheets:
+            candidate_sheets.append(s)
+
+    for sheet in candidate_sheets:
+        df_pl = pd.read_excel(xls, sheet_name=sheet, header=None)
+        rev_cur, rev_pri = _extract_row_pair(df_pl, REVENUE_LABELS)
+        prof_cur, prof_pri = _extract_row_pair(df_pl, PROFIT_LABELS)
+        if any(v is not None for v in (rev_cur, rev_pri, prof_cur, prof_pri)):
+            return rev_cur, rev_pri, prof_cur, prof_pri
+
+    return None, None, None, None
+
+
 def parse_and_normalize_excel(
     content: bytes, kode: str, tahun: int, kuartal: str, url_excel: str
 ) -> dict | None:
-    """Tahap 2 & 3 (in-memory): Ekstrak sheet 1000000 & 1210000 lalu normalisasi pembulatan."""
+    """Tahap 2 & 3 (in-memory): Ekstrak sheet 1000000, 1210000 & Laba Rugi (1321000) lalu normalisasi."""
     if b"PK" not in content[:4]:
         return None
 
@@ -169,11 +220,20 @@ def parse_and_normalize_excel(
         "TotalEkuitas_PriorYear": ekui_pri,
     }
 
-    # Sesuai aturan step3: hanya lolos jika 8 metrik utama terisi lengkap
+    # Tetap wajib lolos 8 metrik neraca utama agar emiten yang sudah ada tidak hilang
     if any(raw_metrics[k] is None for k in METRIC_KEYS):
         return None
 
     normalized_metrics = {k: v * pengali for k, v in raw_metrics.items()}
+
+    # Ekstrak Revenue & Profit (nullable bila ada emiten yang tidak melaporkan salah satunya)
+    rev_cur, rev_pri, prof_cur, prof_pri = _extract_profit_loss(xls)
+    pl_metrics = {
+        "Revenue_CurrentYear": rev_cur * pengali if rev_cur is not None else None,
+        "Revenue_PriorYear": rev_pri * pengali if rev_pri is not None else None,
+        "Profit_CurrentYear": prof_cur * pengali if prof_cur is not None else None,
+        "Profit_PriorYear": prof_pri * pengali if prof_pri is not None else None,
+    }
 
     return {
         "KodeEmiten": kode,
@@ -187,6 +247,7 @@ def parse_and_normalize_excel(
         "Periode": kuartal,
         "Mata_Uang": get_umum("Mata uang pelaporan"),
         **normalized_metrics,
+        **pl_metrics,
         "Link_Sumber": url_excel,
     }
 
@@ -201,7 +262,7 @@ def scrape_idx_financials(
 ) -> list[dict]:
     """
     Menarik, mengekstrak, dan menormalisasi laporan keuangan IDX secara in-memory.
-    Melewati emiten yang sudah ada di Neon DB dan mendukung batch callback ke DB.
+    Melewati emiten yang sudah lengkap di Neon DB dan mendukung batch callback ke DB.
     """
     existing_emiten = existing_emiten or set()
     all_links = fetch_financial_report_links(year=year, periode=periode)
@@ -209,7 +270,7 @@ def scrape_idx_financials(
 
     print(
         f"[*] Target pending: {len(pending)} emiten "
-        f"({len(all_links) - len(pending)} dilewati karena sudah ada di DB)."
+        f"({len(all_links) - len(pending)} dilewati karena sudah lengkap di DB)."
     )
     if limit is not None:
         pending = pending[:limit]
@@ -262,7 +323,8 @@ def scrape_idx_financials(
 
             all_records.append(parsed)
             batch_buffer.append(parsed)
-            print(f"    [OK] {kode} ({parsed['Mata_Uang']}) bersih & ternormalisasi.")
+            pl_status = "Rev/Prof OK" if parsed["Revenue_CurrentYear"] is not None else "Rev/Prof NULL"
+            print(f"    [OK] {kode} ({parsed['Mata_Uang']}) bersih & ternormalisasi [{pl_status}].")
 
             if on_batch and len(batch_buffer) >= batch_size:
                 on_batch(batch_buffer)

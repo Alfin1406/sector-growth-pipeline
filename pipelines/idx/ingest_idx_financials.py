@@ -36,6 +36,10 @@ UPSERT_SQL = """
         total_liabilitas_prior,
         total_ekuitas_current,
         total_ekuitas_prior,
+        revenue_current,
+        revenue_prior,
+        profit_current,
+        profit_prior,
         link_sumber,
         created_at
     ) VALUES (
@@ -57,6 +61,10 @@ UPSERT_SQL = """
         :total_liabilitas_prior,
         :total_ekuitas_current,
         :total_ekuitas_prior,
+        :revenue_current,
+        :revenue_prior,
+        :profit_current,
+        :profit_prior,
         :link_sumber,
         :created_at
     )
@@ -77,6 +85,10 @@ UPSERT_SQL = """
         total_liabilitas_prior = EXCLUDED.total_liabilitas_prior,
         total_ekuitas_current = EXCLUDED.total_ekuitas_current,
         total_ekuitas_prior = EXCLUDED.total_ekuitas_prior,
+        revenue_current = EXCLUDED.revenue_current,
+        revenue_prior = EXCLUDED.revenue_prior,
+        profit_current = EXCLUDED.profit_current,
+        profit_prior = EXCLUDED.profit_prior,
         link_sumber = EXCLUDED.link_sumber,
         created_at = EXCLUDED.created_at
 """
@@ -110,12 +122,16 @@ def find_csv() -> Path:
 
 
 def get_existing_emiten(engine, tahun: int, kuartal: str) -> set[str]:
-    """Mengambil daftar kode_emiten yang sudah ada di DB untuk resume tanpa CSV lokal."""
+    """
+    Mengambil daftar kode_emiten yang sudah memiliki data Revenue/Profit di DB.
+    Baris lama yang Revenue & Profit-nya masih NULL akan otomatis di-backfill dan aman di-resume.
+    """
     with engine.connect() as conn:
         rows = conn.execute(
             text(
                 "SELECT kode_emiten FROM public.idx_financial_statements "
-                "WHERE tahun = :tahun AND kuartal = :kuartal"
+                "WHERE tahun = :tahun AND kuartal = :kuartal "
+                "  AND (revenue_current IS NOT NULL OR profit_current IS NOT NULL)"
             ),
             {"tahun": tahun, "kuartal": kuartal},
         ).fetchall()
@@ -156,6 +172,10 @@ def ingest_financial_rows(engine, rows: list[dict]) -> int:
                 "total_liabilitas_prior": clean_num(r.get("TotalLiabilitas_PriorYear")),
                 "total_ekuitas_current": clean_num(r.get("TotalEkuitas_CurrentYear")),
                 "total_ekuitas_prior": clean_num(r.get("TotalEkuitas_PriorYear")),
+                "revenue_current": clean_num(r.get("Revenue_CurrentYear")),
+                "revenue_prior": clean_num(r.get("Revenue_PriorYear")),
+                "profit_current": clean_num(r.get("Profit_CurrentYear")),
+                "profit_prior": clean_num(r.get("Profit_PriorYear")),
                 "link_sumber": clean_str(r.get("Link_Sumber")),
                 "created_at": now,
             }
@@ -187,7 +207,7 @@ def run_idx_financials_pipeline(
 
         kuartal = PERIODE_TO_KUARTAL.get(periode, periode)
         existing = set() if force_refresh else get_existing_emiten(engine, year, kuartal)
-        print(f"Existing di Neon DB ({year} {kuartal}): {len(existing)} emiten.")
+        print(f"Sudah punya Revenue/Profit di Neon DB ({year} {kuartal}): {len(existing)} emiten.")
 
         total_upserted = 0
 
