@@ -122,10 +122,7 @@ def find_csv() -> Path:
 
 
 def get_existing_emiten(engine, tahun: int, kuartal: str) -> set[str]:
-    """
-    Mengambil daftar kode_emiten yang sudah memiliki data Revenue/Profit di DB.
-    Baris lama yang Revenue & Profit-nya masih NULL akan otomatis di-backfill dan aman di-resume.
-    """
+    """Ambil daftar kode_emiten yang sudah memiliki data Revenue/Profit di DB."""
     with engine.connect() as conn:
         rows = conn.execute(
             text(
@@ -136,6 +133,32 @@ def get_existing_emiten(engine, tahun: int, kuartal: str) -> set[str]:
             {"tahun": tahun, "kuartal": kuartal},
         ).fetchall()
     return {r[0] for r in rows if r[0]}
+
+
+def get_links_from_db(
+    engine, tahun: int, kuartal: str, force_refresh: bool = False
+) -> list[dict]:
+    """Ambil daftar link_sumber Excel yang sudah ada di Neon DB untuk backfill tanpa API list."""
+    where_null = "" if force_refresh else " AND revenue_current IS NULL AND profit_current IS NULL"
+    sql = (
+        "SELECT kode_emiten, tahun, kuartal, link_sumber "
+        "FROM public.idx_financial_statements "
+        "WHERE tahun = :tahun AND kuartal = :kuartal "
+        "  AND link_sumber IS NOT NULL AND TRIM(link_sumber) <> '' "
+        f"{where_null} "
+        "ORDER BY kode_emiten"
+    )
+    with engine.connect() as conn:
+        rows = conn.execute(text(sql), {"tahun": tahun, "kuartal": kuartal}).fetchall()
+    return [
+        {
+            "KodeEmiten": r[0],
+            "Tahun": int(r[1]),
+            "Periode": r[2],
+            "Excel_Link": r[3],
+        }
+        for r in rows
+    ]
 
 
 def ingest_financial_rows(engine, rows: list[dict]) -> int:
@@ -191,6 +214,7 @@ def run_idx_financials_pipeline(
     periode: str = "TW1",
     limit: int | None = None,
     force_refresh: bool = False,
+    backfill_db: bool = False,
     from_csv: bool = False,
     csv_path: str | None = None,
 ) -> None:
@@ -209,20 +233,50 @@ def run_idx_financials_pipeline(
         existing = set() if force_refresh else get_existing_emiten(engine, year, kuartal)
         print(f"Sudah punya Revenue/Profit di Neon DB ({year} {kuartal}): {len(existing)} emiten.")
 
+        prebuilt_links = (
+            get_links_from_db(engine, year, kuartal, force_refresh=force_refresh)
+            if backfill_db
+            else None
+        )
+
         total_upserted = 0
 
         def _flush_batch(batch: list[dict]) -> None:
             nonlocal total_upserted
             total_upserted += ingest_financial_rows(engine, batch)
 
-        scrape_idx_financials(
-            year=year,
-            periode=periode,
-            existing_emiten=existing,
-            limit=limit,
-            batch_size=25,
-            on_batch=_flush_batch,
-        )
+        try:
+            scrape_idx_financials(
+                year=year,
+                periode=periode,
+                existing_emiten=existing,
+                limit=limit,
+                batch_size=25,
+                on_batch=_flush_batch,
+                prebuilt_links=prebuilt_links,
+            )
+        except Exception as exc:
+            if not backfill_db and "403" in str(exc):
+                fallback_links = get_links_from_db(engine, year, kuartal, force_refresh=force_refresh)
+                if fallback_links:
+                    print(
+                        f"[WARN] API IDX kena 403 -> otomatis fallback ke {len(fallback_links)} "
+                        "link_sumber yang sudah tersimpan di Neon DB."
+                    )
+                    scrape_idx_financials(
+                        year=year,
+                        periode=periode,
+                        existing_emiten=existing,
+                        limit=limit,
+                        batch_size=25,
+                        on_batch=_flush_batch,
+                        prebuilt_links=fallback_links,
+                    )
+                else:
+                    raise
+            else:
+                raise
+
         print(f"IDX Financials pipeline selesai: total {total_upserted} baris diproses (UPSERT).")
     finally:
         engine.dispose()
@@ -234,6 +288,11 @@ if __name__ == "__main__":
     parser.add_argument("--periode", type=str, default="TW1", choices=["TW1", "TW2", "TW3", "audit"])
     parser.add_argument("--limit", type=int, default=None, help="Batasi jumlah emiten untuk tes cepat.")
     parser.add_argument("--force-refresh", action="store_true", help="Tarik ulang semua emiten meski sudah ada di DB.")
+    parser.add_argument(
+        "--backfill-db",
+        action="store_true",
+        help="Langsung pakai link_sumber di Neon DB tanpa memanggil API daftar emiten IDX.",
+    )
     parser.add_argument("--from-csv", action="store_true", help="Fallback baca dari CSV lokal.")
     parser.add_argument("--csv-path", type=str, default=None)
     args = parser.parse_args()
@@ -243,6 +302,7 @@ if __name__ == "__main__":
         periode=args.periode,
         limit=args.limit,
         force_refresh=args.force_refresh,
+        backfill_db=args.backfill_db,
         from_csv=args.from_csv,
         csv_path=args.csv_path,
     )
