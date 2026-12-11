@@ -67,6 +67,10 @@ class IdxFinancial(Base):
     total_liabilitas_prior = Column(Numeric)
     total_ekuitas_current = Column(Numeric)
     total_ekuitas_prior = Column(Numeric)
+    revenue_current = Column(Numeric)
+    revenue_prior = Column(Numeric)
+    profit_current = Column(Numeric)
+    profit_prior = Column(Numeric)
     link_sumber = Column(Text)
     created_at = Column(DateTime, default=datetime.utcnow)
 
