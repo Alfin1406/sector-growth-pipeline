@@ -21,7 +21,7 @@ BASE_URL = "https://webapi.bps.go.id/v1/api/dataexim"
 CURRENT_YEAR = datetime.now().year
 
 PROJECT_ROOT = os.path.abspath(
-    os.path.join(os.path.dirname(__file__), "../../..")
+    os.path.join(os.path.dirname(__file__), "../..")
 )
 
 OUTPUT_DIR = os.path.join(
