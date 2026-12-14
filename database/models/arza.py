@@ -27,72 +27,45 @@ class ArzaJobPortal(Base):
     id = Column(BigInteger, primary_key=True, autoincrement=True)
 
     source = Column(String(50), nullable=False)
-    source_job_id = Column(String(150))
     record_hash = Column(String(64), nullable=False)
 
     job_title = Column(Text, nullable=False)
     company = Column(Text)
-    sector = Column(String(150))
+    sector = Column(Text)
     location = Column(Text)
     salary = Column(Text)
 
-    employment_type = Column(String(100))
-    work_mode = Column(String(100))
-    category = Column(String(150))
+    employment_type = Column(Text)
+    work_mode = Column(Text)
 
-    education = Column(Text)
     education_level = Column(Text)
     experience = Column(Text)
-    majors = Column(Text)
     skills = Column(Text)
-    requirements = Column(Text)
-    qualifications = Column(Text)
-    documents = Column(Text)
 
-    description = Column(Text)
     job_description = Column(Text)
-    additional_information = Column(Text)
 
-    test_location = Column(Text)
-    placement_location = Column(Text)
-    selection_stages = Column(Text)
-    duration = Column(Text)
-
-    date_posted = Column(Date)
     published_date = Column(Date)
-    deadline = Column(Date)
+    closing_date = Column(Date)
+    posting_date = Column(Date)
     announcement_date = Column(Date)
-    application_period = Column(Text)
 
     job_url = Column(Text)
-    application_url = Column(Text)
-
-    status = Column(
-    String(20),
-    nullable=False,
-    default="UNKNOWN",
-    server_default="UNKNOWN",
-    )
 
     scraped_at = Column(DateTime(timezone=True))
-    raw_data = Column(JSON)
+    created_at = Column(DateTime(timezone=True))
+    updated_at = Column(DateTime(timezone=True))
 
-    created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
-    updated_at = Column(
-        DateTime(timezone=True),
-        default=datetime.utcnow,
-        onupdate=datetime.utcnow,
-    )
+    test_location = Column(Text)
+    majors = Column(Text)
+    documents = Column(Text)
+    duration = Column(Text)
+    qualifications = Column(Text)
 
     __table_args__ = (
         UniqueConstraint(
             "source",
             "record_hash",
             name="uq_arza_job_portals_source_hash",
-        ),
-        CheckConstraint(
-            "status IN ('OPEN', 'CLOSED', 'UNKNOWN')",
-            name="ck_arza_job_portals_status",
         ),
     )
 
@@ -147,10 +120,10 @@ class ArzaCareerPage(Base):
     application_url = Column(Text)
 
     status = Column(
-    String(20),
-    nullable=False,
-    default="UNKNOWN",
-    server_default="UNKNOWN",
+        String(20),
+        nullable=False,
+        default="UNKNOWN",
+        server_default="UNKNOWN",
     )
 
     scraped_at = Column(DateTime(timezone=True))

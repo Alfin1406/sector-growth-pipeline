@@ -1,3 +1,4 @@
+
 import csv
 import json
 import os
@@ -10,17 +11,17 @@ import pandas as pd
 import requests
 from bs4 import BeautifulSoup
 
-# ==========================================
+
+# =========================================================
 # 1. KONFIGURASI
-# ==========================================
+# =========================================================
 
 BASE_URL = "https://jobnesia.id"
 SEARCH_URL = f"{BASE_URL}/jobs/"
 
 KEYWORDS = [""]
+LOCATION = ""
 
-LOCATION = ""  # Kosongkan untuk semua lokasi
-# Lokasi utama project sector-growth-pipeline
 PROJECT_ROOT = os.path.abspath(
     os.path.join(os.path.dirname(__file__), "..", "..", "..")
 )
@@ -28,8 +29,8 @@ PROJECT_ROOT = os.path.abspath(
 OUTPUT_DIR = os.path.join(PROJECT_ROOT, "raw_data", "jobportal")
 OUTPUT_FILE = os.path.join(OUTPUT_DIR, "jobnesia_jobs.csv")
 
-MAX_SEARCH_PAGES = 30       # Maksimal halaman per keyword
-MAX_DETAIL_PAGES = 1000      # Maksimal detail lowongan unik
+MAX_SEARCH_PAGES = 30
+MAX_DETAIL_PAGES = 1000
 REQUEST_DELAY = 2
 
 HEADERS = {
@@ -40,25 +41,74 @@ session = requests.Session()
 session.headers.update(HEADERS)
 
 
-# ==========================================
-# 2. REQUEST HTML
-# ==========================================
+# =========================================================
+# 2. LABEL DATA KOSONG
+# =========================================================
+
+MISSING_LABELS = {
+    "job_title": "Judul lowongan tidak dicantumkan",
+    "company": "Perusahaan tidak dicantumkan",
+    "sector": "Other / Unclassified",
+    "location": "Lokasi tidak dicantumkan",
+    "salary": "Perusahaan tidak menampilkan gaji",
+    "employment_type": "Tidak dicantumkan",
+    "work_mode": "Tidak dicantumkan",
+    "posting_date": "Tanggal posting tidak dicantumkan",
+    "description": "Deskripsi lowongan tidak tersedia",
+}
+
+
+def clean_text(value):
+    if value is None:
+        return ""
+
+    if isinstance(value, list):
+        value = ", ".join(str(item) for item in value)
+
+    return re.sub(r"\s+", " ", str(value)).strip()
+
+
+def fill_missing_values(df):
+    for column, label in MISSING_LABELS.items():
+        if column in df.columns:
+            df[column] = df[column].apply(
+                lambda value: (
+                    label
+                    if pd.isna(value) or str(value).strip() == ""
+                    else value
+                )
+            )
+
+    return df
+
+
+# =========================================================
+# 3. REQUEST HTML
+# =========================================================
 
 def get_soup(url, params=None):
     try:
-        response = session.get(url, params=params, timeout=20)
+        response = session.get(
+            url,
+            params=params,
+            timeout=20
+        )
+
         print("URL:", response.url)
         print("Status:", response.status_code)
+
         response.raise_for_status()
+
         return BeautifulSoup(response.text, "html.parser")
+
     except requests.RequestException as error:
         print("Gagal mengambil halaman:", error)
         return None
 
 
-# ==========================================
-# 3. LINK LOWONGAN DAN PAGINATION
-# ==========================================
+# =========================================================
+# 4. LINK LOWONGAN DAN PAGINATION
+# =========================================================
 
 def normalize_url(url):
     parsed = urlparse(url)
@@ -75,10 +125,13 @@ def get_job_links(soup):
 
         if parsed.netloc != urlparse(BASE_URL).netloc:
             continue
+
         if not path.startswith("/jobs/"):
             continue
+
         if path == "/jobs" or re.match(r"^/jobs/page/\d+$", path):
             continue
+
         if url not in links:
             links.append(url)
 
@@ -88,7 +141,6 @@ def get_job_links(soup):
 def get_next_page_url(soup, current_url, keyword):
     next_link = None
 
-    # Cari tombol halaman berikutnya
     for tag in soup.find_all("a", href=True):
         label = tag.get_text(" ", strip=True).lower()
         aria = tag.get("aria-label", "").lower()
@@ -117,7 +169,9 @@ def get_next_page_url(soup, current_url, keyword):
         return None
 
     query = parse_qs(parsed.query)
-    query["q"] = [keyword]
+
+    if keyword:
+        query["q"] = [keyword]
 
     if LOCATION:
         query["location"] = [LOCATION]
@@ -188,11 +242,13 @@ def collect_all_job_links():
 
     return jobs_by_url
 
-# ==========================================
-# 4. EKSTRAK DATA JSON-LD
-# ==========================================
+
+# =========================================================
+# 5. EKSTRAK DATA JSON-LD
+# =========================================================
 
 def extract_job_schema(soup):
+
     def find_job_posting(data):
         if isinstance(data, list):
             for item in data:
@@ -202,6 +258,7 @@ def extract_job_schema(soup):
 
         elif isinstance(data, dict):
             schema_type = data.get("@type", [])
+
             if isinstance(schema_type, str):
                 schema_type = [schema_type]
 
@@ -213,126 +270,211 @@ def extract_job_schema(soup):
 
         return {}
 
-    for script in soup.find_all("script", type="application/ld+json"):
+    for script in soup.find_all(
+        "script",
+        type="application/ld+json"
+    ):
         try:
-            data = json.loads(script.string or script.get_text())
+            data = json.loads(
+                script.string or script.get_text()
+            )
+
             result = find_job_posting(data)
+
             if result:
                 return result
+
         except (json.JSONDecodeError, TypeError):
             continue
 
     return {}
 
 
-# ==========================================
-# 5. KLASIFIKASI SEKTOR DAN RELEVANSI
-# ==========================================
+# =========================================================
+# 6. KLASIFIKASI BIDANG PEKERJAAN
+# =========================================================
 
-def classify_sector(company):
-    # Gunakan nama perusahaan agar kata di deskripsi tidak memicu
-    # klasifikasi sektor yang keliru.
-    company_text = (company or "").lower()
+def classify_sector(job_title, description=""):
 
-    company_rules = [
-        ("Insurance", ["insurance", "asuransi"]),
-        ("Financial Services", ["finance", "financial", "pembiayaan"]),
-        ("Banking", ["bank "]),
-        ("Agribusiness", ["pt smart,tbk", "pt smart tbk", "sinar mas agribusiness"]),
-        ("Food & Beverage", ["indofood", "mayora", "ultrajaya"]),
-        ("Healthcare", ["rumah sakit", "healthcare", "klinik"]),
-        ("Telecommunications", ["telkom", "telekomunikasi"]),
-        ("Logistics", ["logistics", "logistik"]),
-        ("Information Technology", ["technology", "teknologi", "software"]),
+    text = (
+        clean_text(job_title) + " " +
+        clean_text(description)
+    ).lower()
+
+    rules = [
+        (
+            "Information Technology",
+            [
+                "data analyst", "data engineer", "data scientist",
+                "business intelligence", "software engineer",
+                "software developer", "programmer", "programmer",
+                "web developer", "web programmer", "system analyst",
+                "it support", "network engineer", "cyber security",
+                "database", "devops", "frontend", "backend",
+                "fullstack", "ui ux", "information technology",
+                "teknisi jaringan", "administrator jaringan"
+            ]
+        ),
+        (
+            "Financial Services",
+            [
+                "accounting", "accountant", "finance",
+                "financial analyst", "staff pajak",
+                "tax staff", "tax officer", "auditor",
+                "treasury", "bookkeeper", "staff akuntansi",
+                "staff finance", "staff accounting"
+            ]
+        ),
+        (
+            "Sales & Marketing",
+            [
+                "sales", "marketing", "business development",
+                "account executive", "sales executive",
+                "digital marketing", "social media",
+                "content creator", "brand manager",
+                "marketing communication", "telemarketing",
+                "customer acquisition", "canvassing"
+            ]
+        ),
+        (
+            "Human Resources",
+            [
+                "human resource", "human resources", "hr ",
+                "hrd", "recruiter", "recruitment",
+                "talent acquisition", "people development",
+                "personalia", "staff sdm"
+            ]
+        ),
+        (
+            "Administration",
+            [
+                "administration", "administrative",
+                "administrator", "admin staff",
+                "data entry", "secretary", "sekretaris",
+                "office assistant", "document control"
+            ]
+        ),
+        (
+            "Engineering",
+            [
+                "engineer", "engineering", "teknisi",
+                "maintenance", "electrical", "mechanical",
+                "civil engineer", "drafter", "technician",
+                "operator cnc", "quality control",
+                "quality assurance", "quality management"
+            ]
+        ),
+        (
+            "Logistics & Supply Chain",
+            [
+                "logistic", "logistics", "logistik",
+                "warehouse", "supply chain", "procurement",
+                "purchasing", "inventory", "driver",
+                "transportation", "shipping", "freight",
+                "staff gudang", "staff logistik"
+            ]
+        ),
+        (
+            "Operations",
+            [
+                "operation", "operational", "operations",
+                "operasional", "production", "produksi",
+                "project officer", "project coordinator",
+                "project manager", "supervisor"
+            ]
+        ),
+        (
+            "Healthcare",
+            [
+                "doctor", "dokter", "nurse", "perawat",
+                "pharmacist", "apoteker", "asisten apoteker",
+                "medical", "medis", "healthcare",
+                "tenaga kesehatan", "bidan"
+            ]
+        ),
+        (
+            "Education",
+            [
+                "teacher", "guru", "lecturer", "dosen",
+                "tutor", "principal", "kepala sekolah",
+                "academic", "education", "pengajar"
+            ]
+        ),
+        (
+            "Hospitality & Tourism",
+            [
+                "hotel", "waiter", "waitress", "waiter",
+                "housekeeping", "chef", "cook",
+                "front office", "receptionist",
+                "hospitality", "tourism", "pariwisata",
+                "barista", "pramusaji"
+            ]
+        ),
+        (
+            "Legal",
+            [
+                "legal officer", "legal staff",
+                "lawyer", "attorney", "compliance",
+                "paralegal", "notaris"
+            ]
+        ),
+        (
+            "Design & Creative",
+            [
+                "graphic designer", "designer",
+                "interior designer", "illustrator",
+                "video editor", "photographer",
+                "creative designer", "multimedia"
+            ]
+        ),
     ]
 
-    for sector, keywords in company_rules:
-        if any(keyword in company_text for keyword in keywords):
+    for sector, keywords in rules:
+        if any(keyword in text for keyword in keywords):
             return sector
 
     return "Other / Unclassified"
 
 
-def normalize_text(value):
-    return re.sub(r"[^a-z0-9]+", " ", (value or "").lower()).strip()
-
-
-def assess_relevance(job_title, matched_keywords):
-    """
-    Menilai relevansi berdasarkan judul posisi, bukan keyword pencarian saja.
-    Semua data tetap disimpan; status hanya membantu proses review.
-    """
-    title = normalize_text(job_title)
-
-    relevant_patterns = [
-        r"\bdata analyst\b",
-        r"\bdata engineer\b",
-        r"\bdata scientist\b",
-        r"\bbusiness analyst\b",
-        r"\bbusiness reporting analyst\b",
-        r"\bbi analyst\b",
-        r"\bbusiness intelligence analyst\b",
-        r"\bsystem analyst\b",
-        r"\bit analyst\b",
-        r"\bproduct analyst\b",
-        r"\bdata insight specialist\b",
-        r"\bsoftware engineer\b",
-        r"\bbackend engineer\b",
-        r"\bback end engineer\b",
-        r"\bfrontend engineer\b",
-        r"\bfront end engineer\b",
-        r"\bdeveloper\b",
-        r"\bprogrammer\b",
-        r"\bproduct manager\b",
-        r"\btechnical staff\b",
-    ]
-
-    review_patterns = [
-        r"\banalyst\b",
-        r"\bengineer\b",
-        r"\bengineering\b",
-        r"\binformation technology\b",
-        r"\btechnology\b",
-        r"\btechnical\b",
-        r"\berp\b",
-        r"\bbi\b",
-    ]
-
-    if any(re.search(pattern, title) for pattern in relevant_patterns):
-        return "Relevant"
-    if any(re.search(pattern, title) for pattern in review_patterns):
-        return "Review"
-    return "Not Relevant"
-
-
-
-# ==========================================
-# 6. EKSTRAK WORK MODE
-# ==========================================
+# =========================================================
+# 7. EKSTRAK WORK MODE
+# =========================================================
 
 def extract_work_mode(schema, description):
-    location_type = str(schema.get("jobLocationType", "")).upper()
+
+    location_type = str(
+        schema.get("jobLocationType", "")
+    ).upper()
 
     if "TELECOMMUTE" in location_type:
         return "Remote"
 
-    text = (description or "").lower()
+    text = clean_text(description).lower()
 
-    if re.search(r"\b(on[\s-]?site|onsite|work from office|wfo)\b", text):
+    if re.search(
+        r"\b(on[\s-]?site|onsite|work from office|wfo)\b",
+        text
+    ):
         return "On-site"
+
     if re.search(r"\b(hybrid|hibrid)\b", text):
         return "Hybrid"
-    if re.search(r"\b(remote|work from home|wfh)\b", text):
+
+    if re.search(
+        r"\b(remote|work from home|wfh)\b",
+        text
+    ):
         return "Remote"
 
     return ""
 
 
-# ==========================================
-# 7. EKSTRAK DETAIL LOWONGAN
-# ==========================================
+# =========================================================
+# 8. EKSTRAK GAJI
+# =========================================================
+
 def extract_salary(schema, soup):
-    # Ambil gaji dari JSON-LD jika tersedia
+
     salary_data = schema.get("baseSalary", {})
 
     if isinstance(salary_data, dict):
@@ -346,7 +488,9 @@ def extract_salary(schema, soup):
             unit = value.get("unitText", "")
 
             if minimum and maximum:
-                return f"{currency} {minimum} - {maximum} {unit}".strip()
+                return (
+                    f"{currency} {minimum} - {maximum} {unit}"
+                ).strip()
 
             if amount:
                 return f"{currency} {amount} {unit}".strip()
@@ -357,8 +501,6 @@ def extract_salary(schema, soup):
         elif value:
             return f"{currency} {value}".strip()
 
-    # Jika JSON-LD tidak menyediakan gaji,
-    # cari nominal pada teks halaman lowongan.
     page_text = soup.get_text(" ", strip=True)
 
     salary_pattern = (
@@ -369,7 +511,6 @@ def extract_salary(schema, soup):
         r"(?:\s*/\s*(?:bulan|bln|month|tahun|year))?"
     )
 
-    # Utamakan nominal yang berada dekat label gaji.
     salary_context = re.search(
         r"(?:gaji|salary|upah|remunerasi|kompensasi)"
         r"[^.;]{0,120}",
@@ -387,7 +528,6 @@ def extract_salary(schema, soup):
         if amounts:
             return " ".join(amounts).strip()
 
-    # Periksa nominal dengan format Rupiah di halaman.
     amounts = re.findall(
         salary_pattern,
         page_text,
@@ -397,34 +537,54 @@ def extract_salary(schema, soup):
     if amounts:
         return amounts[0].strip()
 
-    return "Perusahaan tidak menampilkan gaji"
+    return ""
 
 
-def extract_job_detail(job_url, matched_keywords):
+# =========================================================
+# 9. EKSTRAK DETAIL LOWONGAN
+# =========================================================
+
+def extract_job_detail(job_url, matched_keywords=None):
+
     soup = get_soup(job_url)
+
     if soup is None:
         return None
 
     schema = extract_job_schema(soup)
 
     title_tag = soup.find("h1")
-    job_title = schema.get("title") or (
-        title_tag.get_text(" ", strip=True) if title_tag else ""
+
+    job_title = clean_text(
+        schema.get("title")
+        or (
+            title_tag.get_text(" ", strip=True)
+            if title_tag else ""
+        )
     )
 
     company_data = schema.get("hiringOrganization", {})
+
     company = (
         company_data.get("name", "")
-        if isinstance(company_data, dict) else ""
+        if isinstance(company_data, dict)
+        else ""
     )
 
+    company = clean_text(company)
+
     location_data = schema.get("jobLocation", {})
+
     if isinstance(location_data, list):
-        location_data = location_data[0] if location_data else {}
+        location_data = (
+            location_data[0] if location_data else {}
+        )
 
     location = ""
+
     if isinstance(location_data, dict):
         address = location_data.get("address", {})
+
         if isinstance(address, dict):
             location = ", ".join(
                 str(address[field])
@@ -436,25 +596,47 @@ def extract_job_detail(job_url, matched_keywords):
                 if address.get(field)
             )
 
+    location = clean_text(location)
+
     description_html = schema.get("description", "")
+
     description = (
-        BeautifulSoup(description_html, "html.parser").get_text(" ", strip=True)
+        BeautifulSoup(
+            description_html,
+            "html.parser"
+        ).get_text(" ", strip=True)
         if description_html else ""
     )
+
+    description = clean_text(description)
 
     salary = extract_salary(schema, soup)
 
     employment_type = schema.get("employmentType", "")
+
     if isinstance(employment_type, list):
         employment_type = ", ".join(employment_type)
 
-    posting_date = schema.get("datePosted", "")
-    work_mode = extract_work_mode(schema, description)
+    employment_type = clean_text(employment_type)
+
+    posting_date = clean_text(
+        schema.get("datePosted", "")
+    )
+
+    work_mode = extract_work_mode(
+        schema,
+        description
+    )
+
+    sector = classify_sector(
+        job_title,
+        description
+    )
 
     return {
         "job_title": job_title,
         "company": company,
-        "sector": classify_sector(company),
+        "sector": sector,
         "location": location,
         "salary": salary,
         "employment_type": employment_type,
@@ -465,60 +647,73 @@ def extract_job_detail(job_url, matched_keywords):
         "source": "Jobnesia",
     }
 
-# ==========================================
-# 8. TAMPILKAN HASIL DI TERMINAL
-# ==========================================
+
+# =========================================================
+# 10. TAMPILKAN HASIL DI TERMINAL
+# =========================================================
 
 def display_job_details(df):
+
     print("\n" + "=" * 70)
     print("             DETAIL HASIL SCRAPING JOBNESIA")
     print("=" * 70)
 
     for index, row in df.iterrows():
+
         print(f"\nLOWONGAN {index + 1}")
         print("-" * 70)
-        print(f"Keyword cocok   : {row['matched_keywords'] or 'Tidak tersedia'}")
-        print(f"Relevansi       : {row['relevance_status']}")
-        print(f"Perusahaan      : {row['company'] or 'Tidak tersedia'}")
-        print(f"Posisi          : {row['job_title'] or 'Tidak tersedia'}")
-        print(f"Sektor          : {row['sector'] or 'Tidak tersedia'}")
-        print(f"Lokasi          : {row['location'] or 'Tidak tersedia'}")
-        print(f"Gaji            : {row['salary'] or 'Tidak tersedia'}")
-        print(f"Tipe pekerjaan  : {row['employment_type'] or 'Tidak tersedia'}")
-        print(f"Work mode       : {row['work_mode'] or 'Tidak tersedia'}")
-        print(f"Tanggal posting : {row['posting_date'] or 'Tidak tersedia'}")
 
-        description = row["description"]
+        print(f"Perusahaan      : {row.get('company', '')}")
+        print(f"Posisi          : {row.get('job_title', '')}")
+        print(f"Sektor          : {row.get('sector', '')}")
+        print(f"Lokasi          : {row.get('location', '')}")
+        print(f"Gaji            : {row.get('salary', '')}")
+        print(f"Tipe pekerjaan  : {row.get('employment_type', '')}")
+        print(f"Work mode       : {row.get('work_mode', '')}")
+        print(f"Tanggal posting : {row.get('posting_date', '')}")
+
+        description = row.get("description", "")
+
         print("\nDeskripsi:")
+
         print(
             description[:500]
             if isinstance(description, str) and description
-            else "Tidak tersedia"
+            else "Deskripsi lowongan tidak tersedia"
         )
+
         if isinstance(description, str) and len(description) > 500:
             print("... (deskripsi dipotong di terminal)")
 
         print("\nLink lowongan:")
-        print(row["job_url"])
+        print(row.get("job_url", ""))
 
     print("\n" + "=" * 70)
     print(f"TOTAL LOWONGAN: {len(df)}")
     print("=" * 70)
 
 
-# ==========================================
-# 9. SIMPAN CSV
-# ==========================================
+# =========================================================
+# 11. SIMPAN CSV
+# =========================================================
 
 def save_results(df):
+
     os.makedirs(OUTPUT_DIR, exist_ok=True)
+
     export_df = df.copy()
 
-    for column in export_df.select_dtypes(include="object").columns:
+    # Rapikan spasi pada seluruh kolom teks
+    for column in export_df.select_dtypes(
+        include="object"
+    ).columns:
+
         export_df[column] = export_df[column].apply(
-            lambda value: " ".join(value.split())
-            if isinstance(value, str) else value
+            lambda value: clean_text(value)
         )
+
+    # Isi nilai kosong menggunakan label standar
+    export_df = fill_missing_values(export_df)
 
     try:
         export_df.to_csv(
@@ -528,14 +723,20 @@ def save_results(df):
             encoding="utf-8-sig",
             quoting=csv.QUOTE_ALL
         )
+
         output_path = OUTPUT_FILE
 
     except PermissionError:
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+
+        timestamp = datetime.now().strftime(
+            "%Y%m%d_%H%M%S"
+        )
+
         output_path = os.path.join(
             OUTPUT_DIR,
             f"jobnesia_jobs_{timestamp}.csv"
         )
+
         export_df.to_csv(
             output_path,
             index=False,
@@ -543,25 +744,29 @@ def save_results(df):
             encoding="utf-8-sig",
             quoting=csv.QUOTE_ALL
         )
-        print("CSV utama sedang terkunci. Menggunakan nama file alternatif.")
+
+        print(
+            "CSV utama sedang terkunci. "
+            "Menggunakan nama file alternatif."
+        )
 
     print("\nCSV berhasil disimpan:", output_path)
+
     return export_df, output_path
 
 
-# ==========================================
-# 10. PROSES UTAMA
-# ==========================================
+# =========================================================
+# 12. PROSES UTAMA
+# =========================================================
 
 def main():
-    print("\n=== JOBNESIA MULTI-KEYWORD SCRAPING ===\n")
-    print("Daftar keyword:")
-    for keyword in KEYWORDS:
-        print("-", keyword)
+
+    print("\n=== JOBNESIA SCRAPING ===\n")
 
     print("Location:", LOCATION if LOCATION else "Semua lokasi")
-    print("Maksimal halaman per keyword:", MAX_SEARCH_PAGES)
-    print("Maksimal detail lowongan unik:", MAX_DETAIL_PAGES)
+    print("Maksimal halaman:", MAX_SEARCH_PAGES)
+    print("Maksimal detail lowongan:", MAX_DETAIL_PAGES)
+
     print(
         "\nCatatan: proses dibatasi dan diberi jeda. "
         "Pastikan penggunaan otomatis telah diizinkan oleh situs."
@@ -576,18 +781,32 @@ def main():
         print("Tidak ada link lowongan ditemukan.")
         return
 
-    selected_jobs = list(jobs_by_url.items())[:MAX_DETAIL_PAGES]
+    selected_jobs = list(jobs_by_url.items())[
+        :MAX_DETAIL_PAGES
+    ]
+
     job_data = []
 
     print("\n=== MENGAMBIL DETAIL LOWONGAN ===")
 
-    for index, (job_url, matched_keywords) in enumerate(selected_jobs, start=1):
-        print(f"\nLowongan {index}/{len(selected_jobs)}")
+    for index, (job_url, matched_keywords) in enumerate(
+        selected_jobs,
+        start=1
+    ):
+
+        print(
+            f"\nLowongan {index}/{len(selected_jobs)}"
+        )
 
         try:
-            result = extract_job_detail(job_url, matched_keywords)
+            result = extract_job_detail(
+                job_url,
+                matched_keywords
+            )
+
             if result:
                 job_data.append(result)
+
         except Exception as error:
             print("Gagal mengambil detail:", error)
 
@@ -599,24 +818,34 @@ def main():
         return
 
     df = pd.DataFrame(job_data)
+
     export_df, output_path = save_results(df)
 
     print("\n=== RINGKASAN HASIL SCRAPING ===")
-    print("Jumlah keyword:", len(KEYWORDS))
     print("Total link unik ditemukan:", len(jobs_by_url))
     print("Total detail berhasil diambil:", len(export_df))
-    print("Status relevansi:")
-    if "relevance_status" in export_df.columns:
-        print(
-            export_df["relevance_status"]
-            .value_counts(dropna=False)
-            .to_string()
+
+    print("\nDistribusi bidang pekerjaan:")
+    print(
+        export_df["sector"]
+        .value_counts(dropna=False)
+        .to_string()
+    )
+
+    print("\nPemeriksaan data kosong:")
+    for column in export_df.columns:
+        missing = (
+            export_df[column]
+            .isna()
+            .sum()
         )
-    else:
-        print("Kolom relevance_status tidak ditemukan.")
-        print("File CSV:", output_path)
+        print(f"{column}: {missing}")
+
+    print("\nFile CSV:", output_path)
 
     display_job_details(export_df)
+
+    print("\nPROSES SCRAPING JOBNESIA SELESAI.")
 
 
 if __name__ == "__main__":
