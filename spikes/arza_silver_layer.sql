@@ -11,6 +11,13 @@
 -- 4. Data Jobnesia dan Magenta tetap mempertahankan
 --    kolom spesifik masing-masing sumber.
 -- 5. Gold Layer belum dibuat.
+-- 6. Job Portals (migrasi b3e7c1d94a52):
+--    sector       = sektor industri perusahaan
+--                   (mis. Perbankan & Jasa Keuangan, Pendidikan)
+--    job_category = kategori pekerjaan
+--                   (mis. Sales & Marketing, Information Technology)
+-- 7. File ini dokumentasi. Perubahan view di Neon dilakukan lewat
+--    migrasi Alembic di database/migrations/versions/.
 -- =========================================================
 
 
@@ -45,10 +52,12 @@ SELECT
         ELSE TRIM(company)
     END AS company,
 
+    -- Sektor industri perusahaan.
     CASE
         WHEN LOWER(TRIM(sector)) IN (
             '',
-            'tidak dicantumkan'
+            'tidak dicantumkan',
+            'tidak terklasifikasi'
         ) THEN NULL
         ELSE TRIM(sector)
     END AS sector,
@@ -171,7 +180,17 @@ SELECT
             'tidak dicantumkan'
         ) THEN NULL
         ELSE TRIM(qualifications)
-    END AS qualifications
+    END AS qualifications,
+
+    -- Kategori pekerjaan (kolom baru, migrasi b3e7c1d94a52).
+    CASE
+        WHEN LOWER(TRIM(job_category)) IN (
+            '',
+            'tidak dicantumkan',
+            'other / unclassified'
+        ) THEN NULL
+        ELSE TRIM(job_category)
+    END AS job_category
 
 FROM public.arza_job_portals;
 
