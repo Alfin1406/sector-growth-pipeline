@@ -1,4 +1,3 @@
-
 import csv
 import json
 import os
@@ -291,149 +290,181 @@ def extract_job_schema(soup):
 
 
 # =========================================================
-# 6. KLASIFIKASI BIDANG PEKERJAAN
+# 6. KLASIFIKASI BIDANG PEKERJAAN (KATEGORI PEKERJAAN)
 # =========================================================
+#
+# Catatan perbaikan:
+# - Sebelumnya teks yang dicek = judul + SELURUH deskripsi, dan aturan
+#   pertama yang cocok langsung dipakai. Akibatnya lowongan HR yang
+#   deskripsinya menyebut "database" ikut terbaca Information Technology.
+# - Sekarang JUDUL dicek lebih dulu. Deskripsi (300 karakter awal) hanya
+#   dipakai jika judul tidak cocok dengan aturan mana pun.
+# - Kata kunci dicocokkan per kata utuh (regex \b), sehingga "hr" tidak
+#   cocok dengan "three" dan "cook" tidak cocok dengan "facebook".
+# - Aturan kategori SAMA PERSIS dengan scraper Magenta. Jika mengubah
+#   SECTOR_RULES, ubah juga di scraper Magenta.
 
-def classify_sector(job_title, description=""):
+SECTOR_RULES = [
+    (
+        "Human Resources",
+        [
+            r"human resources?", r"hrd?", r"hrbp", r"recruit\w*",
+            r"rekrutmen", r"talent acquisition", r"personalia",
+            r"sdm", r"people development", r"corporate culture",
+            r"budaya perusahaan",
+        ],
+    ),
+    (
+        "Information Technology",
+        [
+            # "IT" hanya dihitung jika ditulis huruf besar, agar kata
+            # bahasa Inggris "it" di deskripsi tidak terbaca sebagai IT.
+            r"(?-i:IT)", r"it support", r"information technology",
+            r"teknologi informasi", r"data (?:analyst|engineer|scientist)",
+            r"business intelligence", r"software", r"programmer",
+            r"developer", r"web", r"full ?stack", r"front ?end",
+            r"back ?end", r"devops", r"system analyst", r"network",
+            r"jaringan", r"cyber security", r"database", r"ui ?/? ?ux",
+            r"informatika", r"sistem informasi",
+        ],
+    ),
+    (
+        "Financial Services",
+        [
+            r"accounting", r"accountant", r"akuntan\w*", r"finance",
+            r"keuangan", r"pajak", r"perpajakan", r"tax", r"auditor",
+            r"audit", r"treasury", r"investasi", r"bookkeeper",
+            r"kasir", r"cashier",
+        ],
+    ),
+    (
+        "Sales & Marketing",
+        [
+            r"sales", r"marketing", r"pemasaran", r"telesales",
+            r"telemarketing", r"business development",
+            r"account executive", r"relationship (?:officer|manager)",
+            r"so[cs]ial media", r"content creator", r"brand",
+            r"canvasser", r"spg", r"spb",
+        ],
+    ),
+    (
+        "Education",
+        [
+            r"guru", r"teacher", r"dosen", r"lecturer", r"tutor",
+            r"pengajar", r"kepala sekolah",
+        ],
+    ),
+    (
+        "Hospitality & Tourism",
+        [
+            r"hotel", r"resort", r"spa", r"beauty", r"waiter",
+            r"waitress", r"housekeeping", r"chef", r"cook", r"barista",
+            r"pramusaji", r"front office", r"receptionist", r"f&b",
+        ],
+    ),
+    (
+        "Healthcare",
+        [
+            r"dokter", r"doctor", r"perawat", r"keperawatan", r"nurse",
+            r"ners", r"bidan", r"kebidanan", r"apoteker", r"farmasi",
+            r"pharmacist", r"medis", r"medical", r"mcu", r"terapis",
+            r"therapist",
+        ],
+    ),
+    (
+        "Design & Creative",
+        [
+            r"designer", r"desain\w*", r"illustrator", r"video editor",
+            r"photographer", r"fotografer", r"multimedia", r"editor",
+        ],
+    ),
+    (
+        "Legal",
+        [
+            r"legal", r"lawyer", r"hukum", r"compliance", r"paralegal",
+            r"notaris",
+        ],
+    ),
+    (
+        "Engineering",
+        [
+            r"engineer\w*", r"teknisi", r"technician", r"maintenance",
+            r"mekanik", r"electrical", r"mechanical", r"drafter",
+            r"quality (?:control|assurance)", r"qc", r"qa",
+            r"teknik \w+", r"perkapalan",
+        ],
+    ),
+    (
+        "Logistics & Supply Chain",
+        [
+            r"logisti\w*", r"warehouse", r"gudang", r"supply chain",
+            r"procurement", r"purchasing", r"pengadaan", r"inventory",
+            r"driver", r"sopir", r"kurir", r"courier", r"ekspedisi",
+        ],
+    ),
+    (
+        "Administration",
+        [
+            r"admin\w*", r"administrasi", r"data entry", r"secretary",
+            r"sekretaris", r"sekretariat", r"office assistant",
+            r"document control", r"business support", r"perkantoran",
+        ],
+    ),
+    (
+        "Operations",
+        [
+            r"operator", r"operasional", r"operasi", r"operation\w*",
+            r"produksi", r"production", r"supervisor",
+            r"project (?:officer|coordinator|manager)", r"staff toko",
+            r"crew", r"k3l?", r"hse", r"keselamatan",
+        ],
+    ),
+    (
+        "Management & Strategy",
+        [
+            r"perencanaan perusahaan", r"corporate planning",
+            r"kinerja perusahaan", r"manajemen risiko", r"risk management",
+            r"strategi\w*", r"strategic planning", r"management trainee",
+            r"management development", r"management support",
+            r"project management",
+        ],
+    ),
+]
 
-    text = (
-        clean_text(job_title) + " " +
-        clean_text(description)
-    ).lower()
+# Kompilasi sekali di awal agar proses klasifikasi lebih cepat.
+COMPILED_SECTOR_RULES = [
+    (
+        sector,
+        re.compile(r"\b(?:" + "|".join(keywords) + r")\b", re.IGNORECASE),
+    )
+    for sector, keywords in SECTOR_RULES
+]
 
-    rules = [
-        (
-            "Information Technology",
-            [
-                "data analyst", "data engineer", "data scientist",
-                "business intelligence", "software engineer",
-                "software developer", "programmer", "programmer",
-                "web developer", "web programmer", "system analyst",
-                "it support", "network engineer", "cyber security",
-                "database", "devops", "frontend", "backend",
-                "fullstack", "ui ux", "information technology",
-                "teknisi jaringan", "administrator jaringan"
-            ]
-        ),
-        (
-            "Financial Services",
-            [
-                "accounting", "accountant", "finance",
-                "financial analyst", "staff pajak",
-                "tax staff", "tax officer", "auditor",
-                "treasury", "bookkeeper", "staff akuntansi",
-                "staff finance", "staff accounting"
-            ]
-        ),
-        (
-            "Sales & Marketing",
-            [
-                "sales", "marketing", "business development",
-                "account executive", "sales executive",
-                "digital marketing", "social media",
-                "content creator", "brand manager",
-                "marketing communication", "telemarketing",
-                "customer acquisition", "canvassing"
-            ]
-        ),
-        (
-            "Human Resources",
-            [
-                "human resource", "human resources", "hr ",
-                "hrd", "recruiter", "recruitment",
-                "talent acquisition", "people development",
-                "personalia", "staff sdm"
-            ]
-        ),
-        (
-            "Administration",
-            [
-                "administration", "administrative",
-                "administrator", "admin staff",
-                "data entry", "secretary", "sekretaris",
-                "office assistant", "document control"
-            ]
-        ),
-        (
-            "Engineering",
-            [
-                "engineer", "engineering", "teknisi",
-                "maintenance", "electrical", "mechanical",
-                "civil engineer", "drafter", "technician",
-                "operator cnc", "quality control",
-                "quality assurance", "quality management"
-            ]
-        ),
-        (
-            "Logistics & Supply Chain",
-            [
-                "logistic", "logistics", "logistik",
-                "warehouse", "supply chain", "procurement",
-                "purchasing", "inventory", "driver",
-                "transportation", "shipping", "freight",
-                "staff gudang", "staff logistik"
-            ]
-        ),
-        (
-            "Operations",
-            [
-                "operation", "operational", "operations",
-                "operasional", "production", "produksi",
-                "project officer", "project coordinator",
-                "project manager", "supervisor"
-            ]
-        ),
-        (
-            "Healthcare",
-            [
-                "doctor", "dokter", "nurse", "perawat",
-                "pharmacist", "apoteker", "asisten apoteker",
-                "medical", "medis", "healthcare",
-                "tenaga kesehatan", "bidan"
-            ]
-        ),
-        (
-            "Education",
-            [
-                "teacher", "guru", "lecturer", "dosen",
-                "tutor", "principal", "kepala sekolah",
-                "academic", "education", "pengajar"
-            ]
-        ),
-        (
-            "Hospitality & Tourism",
-            [
-                "hotel", "waiter", "waitress", "waiter",
-                "housekeeping", "chef", "cook",
-                "front office", "receptionist",
-                "hospitality", "tourism", "pariwisata",
-                "barista", "pramusaji"
-            ]
-        ),
-        (
-            "Legal",
-            [
-                "legal officer", "legal staff",
-                "lawyer", "attorney", "compliance",
-                "paralegal", "notaris"
-            ]
-        ),
-        (
-            "Design & Creative",
-            [
-                "graphic designer", "designer",
-                "interior designer", "illustrator",
-                "video editor", "photographer",
-                "creative designer", "multimedia"
-            ]
-        ),
-    ]
 
-    for sector, keywords in rules:
-        if any(keyword in text for keyword in keywords):
+def _match_sector(text):
+    # Huruf besar/kecil dipertahankan agar aturan "IT" (huruf besar)
+    # bisa dibedakan dari kata bahasa Inggris "it". Pola lain sudah
+    # tidak peka huruf besar/kecil (re.IGNORECASE).
+    text = clean_text(text).replace("_", " ")
+
+    if not text:
+        return None
+
+    for sector, pattern in COMPILED_SECTOR_RULES:
+        if pattern.search(text):
             return sector
 
-    return "Other / Unclassified"
+    return None
+
+
+def classify_sector(job_title, description=""):
+    """Kategori pekerjaan: utamakan judul, deskripsi hanya sebagai cadangan."""
+
+    return (
+        _match_sector(job_title)
+        or _match_sector(clean_text(description)[:300])
+        or "Other / Unclassified"
+    )
 
 
 # =========================================================

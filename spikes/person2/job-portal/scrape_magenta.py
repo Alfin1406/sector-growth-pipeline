@@ -1,4 +1,3 @@
-
 import csv
 import re
 import time
@@ -49,7 +48,7 @@ CSV_COLUMNS = [
 MISSING_LABELS = {
     "job_title": "Judul lowongan tidak dicantumkan",
     "company": "Perusahaan tidak dicantumkan",
-    "sector": "Tidak dicantumkan",
+    "sector": "Other / Unclassified",
     "location": "Lokasi tidak dicantumkan",
     "test_location": "Tidak dicantumkan",
     "education_level": "Tidak dicantumkan",
@@ -84,68 +83,156 @@ session.headers.update(HEADERS)
 
 
 # =========================================================
-# 2. KATEGORI MAGENTA
+# 2. KATEGORI PEKERJAAN
 # =========================================================
+#
+# Taksonomi disamakan dengan scraper Jobnesia agar kedua job portal
+# bisa digabung dalam satu grafik "Kategori Pekerjaan" di dashboard.
+# Tambahan khusus Magenta (banyak lowongan magang BUMN):
+# - "Management & Strategy" untuk perencanaan/kinerja/manajemen risiko.
+# - Kata kunci "teknik ..." untuk membaca jurusan teknik.
+# - Hospitality dicek sebelum Healthcare agar "Beauty/Spa Therapist"
+#   tidak terbaca sebagai tenaga kesehatan.
+# - Aturan kategori SAMA PERSIS dengan scraper Jobnesia. Jika mengubah
+#   SECTOR_RULES, ubah juga di scraper Jobnesia.
 
-SECTOR_KEYWORDS = {
-    "Management": [
-        "management", "manajemen",
-        "business management", "project management",
-        "business development", "perencanaan perusahaan",
-        "corporate planning", "operational management",
-        "strategic planning", "administrasi bisnis",
-    ],
+SECTOR_RULES = [
+    (
+        "Human Resources",
+        [
+            r"human resources?", r"hrd?", r"hrbp", r"recruit\w*",
+            r"rekrutmen", r"talent acquisition", r"personalia",
+            r"sdm", r"people development", r"corporate culture",
+            r"budaya perusahaan",
+        ],
+    ),
+    (
+        "Information Technology",
+        [
+            # "IT" hanya dihitung jika ditulis huruf besar, agar kata
+            # bahasa Inggris "it" di deskripsi tidak terbaca sebagai IT.
+            r"(?-i:IT)", r"it support", r"information technology",
+            r"teknologi informasi", r"data (?:analyst|engineer|scientist)",
+            r"business intelligence", r"software", r"programmer",
+            r"developer", r"web", r"full ?stack", r"front ?end",
+            r"back ?end", r"devops", r"system analyst", r"network",
+            r"jaringan", r"cyber security", r"database", r"ui ?/? ?ux",
+            r"informatika", r"sistem informasi",
+        ],
+    ),
+    (
+        "Financial Services",
+        [
+            r"accounting", r"accountant", r"akuntan\w*", r"finance",
+            r"keuangan", r"pajak", r"perpajakan", r"tax", r"auditor",
+            r"audit", r"treasury", r"investasi", r"bookkeeper",
+            r"kasir", r"cashier",
+        ],
+    ),
+    (
+        "Sales & Marketing",
+        [
+            r"sales", r"marketing", r"pemasaran", r"telesales",
+            r"telemarketing", r"business development",
+            r"account executive", r"relationship (?:officer|manager)",
+            r"so[cs]ial media", r"content creator", r"brand",
+            r"canvasser", r"spg", r"spb",
+        ],
+    ),
+    (
+        "Education",
+        [
+            r"guru", r"teacher", r"dosen", r"lecturer", r"tutor",
+            r"pengajar", r"kepala sekolah",
+        ],
+    ),
+    (
+        "Hospitality & Tourism",
+        [
+            r"hotel", r"resort", r"spa", r"beauty", r"waiter",
+            r"waitress", r"housekeeping", r"chef", r"cook", r"barista",
+            r"pramusaji", r"front office", r"receptionist", r"f&b",
+        ],
+    ),
+    (
+        "Healthcare",
+        [
+            r"dokter", r"doctor", r"perawat", r"keperawatan", r"nurse",
+            r"ners", r"bidan", r"kebidanan", r"apoteker", r"farmasi",
+            r"pharmacist", r"medis", r"medical", r"mcu", r"terapis",
+            r"therapist",
+        ],
+    ),
+    (
+        "Design & Creative",
+        [
+            r"designer", r"desain\w*", r"illustrator", r"video editor",
+            r"photographer", r"fotografer", r"multimedia", r"editor",
+        ],
+    ),
+    (
+        "Legal",
+        [
+            r"legal", r"lawyer", r"hukum", r"compliance", r"paralegal",
+            r"notaris",
+        ],
+    ),
+    (
+        "Engineering",
+        [
+            r"engineer\w*", r"teknisi", r"technician", r"maintenance",
+            r"mekanik", r"electrical", r"mechanical", r"drafter",
+            r"quality (?:control|assurance)", r"qc", r"qa",
+            r"teknik \w+", r"perkapalan",
+        ],
+    ),
+    (
+        "Logistics & Supply Chain",
+        [
+            r"logisti\w*", r"warehouse", r"gudang", r"supply chain",
+            r"procurement", r"purchasing", r"pengadaan", r"inventory",
+            r"driver", r"sopir", r"kurir", r"courier", r"ekspedisi",
+        ],
+    ),
+    (
+        "Administration",
+        [
+            r"admin\w*", r"administrasi", r"data entry", r"secretary",
+            r"sekretaris", r"sekretariat", r"office assistant",
+            r"document control", r"business support", r"perkantoran",
+        ],
+    ),
+    (
+        "Operations",
+        [
+            r"operator", r"operasional", r"operasi", r"operation\w*",
+            r"produksi", r"production", r"supervisor",
+            r"project (?:officer|coordinator|manager)", r"staff toko",
+            r"crew", r"k3l?", r"hse", r"keselamatan",
+        ],
+    ),
+    (
+        "Management & Strategy",
+        [
+            r"perencanaan perusahaan", r"corporate planning",
+            r"kinerja perusahaan", r"manajemen risiko", r"risk management",
+            r"strategi\w*", r"strategic planning", r"management trainee",
+            r"management development", r"management support",
+            r"project management",
+        ],
+    ),
+]
 
-    "Adaptability": [
-        "adaptability", "adaptif",
-        "change management", "agile",
-        "continuous improvement",
-        "organizational development",
-    ],
+# Kompilasi sekali di awal agar proses klasifikasi lebih cepat.
+COMPILED_SECTOR_RULES = [
+    (
+        sector,
+        re.compile(r"\b(?:" + "|".join(keywords) + r")\b", re.IGNORECASE),
+    )
+    for sector, keywords in SECTOR_RULES
+]
 
-    "Critical Thinking": [
-        "critical thinking", "problem solving",
-        "analytical thinking", "research",
-        "riset", "analisis", "analyst",
-        "business analysis", "strategic analysis",
-    ],
-
-    "Transferable": [
-        "communication", "komunikasi",
-        "teamwork", "collaboration",
-        "public relations", "customer service",
-        "interpersonal", "stakeholder relations",
-    ],
-
-    "Data & Information": [
-        "data analyst", "data analysis",
-        "data engineer", "data science",
-        "data scientist", "database",
-        "information technology",
-        "information system", "sistem informasi",
-        "informatika", "programmer",
-        "software engineer", "software developer",
-        "it support", "cyber security",
-        "business intelligence",
-    ],
-
-    "UX & Design": [
-        "ui/ux", "ux design", "ui design",
-        "ux designer", "ui designer",
-        "graphic design", "desain grafis",
-        "multimedia", "visual design",
-        "illustrator", "animator",
-    ],
-
-    "Financial": [
-        "finance", "financial", "accounting",
-        "akuntansi", "keuangan",
-        "perpajakan", "tax",
-        "treasury", "auditor",
-        "financial analyst", "banking",
-        "perbankan",
-    ],
-}
+UNCLASSIFIED_LABEL = "Other / Unclassified"
 
 
 # =========================================================
@@ -240,41 +327,48 @@ def format_date(value):
 # 4. KLASIFIKASI KATEGORI
 # =========================================================
 
+def _normalize_for_match(text):
+    # Garis bawah dianggap huruf oleh regex \b, jadi diganti spasi
+    # ("Mahasiswa_Perencanaan Perusahaan_SPTP" -> kata terpisah).
+    # Huruf besar/kecil dipertahankan agar aturan "IT" (huruf besar)
+    # bisa dibedakan dari kata bahasa Inggris "it".
+    text = clean_text(text).replace("_", " ")
+
+    # Jurusan "Semua Jurusan" / "Tidak dicantumkan" tidak informatif.
+    text = re.sub(r"(?i)semua jurusan|tidak dicantumkan", " ", text)
+
+    return text
+
+
+def _match_sector(text):
+    text = _normalize_for_match(text)
+
+    if not text.strip():
+        return None
+
+    for sector, pattern in COMPILED_SECTOR_RULES:
+        if pattern.search(text):
+            return sector
+
+    return None
+
+
 def classify_sector(job):
-    text = " ".join([
-        job.get("job_title", ""),
-        job.get("qualifications", ""),
-        job.get("job_description", ""),
-        job.get("majors", ""),
-        job.get("education_level", ""),
-    ]).lower()
-
-    scores = {}
-
-    for category, keywords in SECTOR_KEYWORDS.items():
-        score = 0
-
-        for keyword in keywords:
-            pattern = (
-                r"(?<!\w)"
-                + re.escape(keyword)
-                + r"(?!\w)"
-            )
-
-            if re.search(pattern, text):
-                score += 1
-
-        if score:
-            scores[category] = score
-
-    if not scores:
-        return "Tidak dicantumkan"
-
-    # Pilih kategori dengan kecocokan kata kunci terbanyak.
-    # Jika seri, urutan kategori pada konfigurasi digunakan.
-    return max(
-        scores,
-        key=scores.get
+    """
+    Kategori pekerjaan, berurutan dari sumber paling akurat:
+    1) judul lowongan, 2) jurusan yang dicari,
+    3) kualifikasi + deskripsi (300 karakter awal).
+    """
+    return (
+        _match_sector(job.get("job_title", ""))
+        or _match_sector(job.get("majors", ""))
+        or _match_sector(
+            (
+                job.get("qualifications", "") + " "
+                + job.get("job_description", "")
+            )[:300]
+        )
+        or UNCLASSIFIED_LABEL
     )
 
 
