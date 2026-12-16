@@ -30,6 +30,7 @@ CSV_COLUMNS = [
     "job_title",
     "company",
     "sector",
+    "job_category",
     "location",
     "test_location",
     "education_level",
@@ -48,7 +49,8 @@ CSV_COLUMNS = [
 MISSING_LABELS = {
     "job_title": "Judul lowongan tidak dicantumkan",
     "company": "Perusahaan tidak dicantumkan",
-    "sector": "Other / Unclassified",
+    "sector": "Tidak Terklasifikasi",
+    "job_category": "Other / Unclassified",
     "location": "Lokasi tidak dicantumkan",
     "test_location": "Tidak dicantumkan",
     "education_level": "Tidak dicantumkan",
@@ -94,9 +96,11 @@ session.headers.update(HEADERS)
 # - Hospitality dicek sebelum Healthcare agar "Beauty/Spa Therapist"
 #   tidak terbaca sebagai tenaga kesehatan.
 # - Aturan kategori SAMA PERSIS dengan scraper Jobnesia. Jika mengubah
-#   SECTOR_RULES, ubah juga di scraper Jobnesia.
+#   JOB_CATEGORY_RULES, ubah juga di scraper Jobnesia.
+# - Hasilnya disimpan di kolom job_category. Kolom sector kini berisi
+#   SEKTOR INDUSTRI perusahaan (lihat bagian 4B).
 
-SECTOR_RULES = [
+JOB_CATEGORY_RULES = [
     (
         "Human Resources",
         [
@@ -224,12 +228,12 @@ SECTOR_RULES = [
 ]
 
 # Kompilasi sekali di awal agar proses klasifikasi lebih cepat.
-COMPILED_SECTOR_RULES = [
+COMPILED_JOB_CATEGORY_RULES = [
     (
-        sector,
+        category,
         re.compile(r"\b(?:" + "|".join(keywords) + r")\b", re.IGNORECASE),
     )
-    for sector, keywords in SECTOR_RULES
+    for category, keywords in JOB_CATEGORY_RULES
 ]
 
 UNCLASSIFIED_LABEL = "Other / Unclassified"
@@ -340,29 +344,29 @@ def _normalize_for_match(text):
     return text
 
 
-def _match_sector(text):
+def _match_job_category(text):
     text = _normalize_for_match(text)
 
     if not text.strip():
         return None
 
-    for sector, pattern in COMPILED_SECTOR_RULES:
+    for category, pattern in COMPILED_JOB_CATEGORY_RULES:
         if pattern.search(text):
-            return sector
+            return category
 
     return None
 
 
-def classify_sector(job):
+def classify_job_category(job):
     """
     Kategori pekerjaan, berurutan dari sumber paling akurat:
     1) judul lowongan, 2) jurusan yang dicari,
     3) kualifikasi + deskripsi (300 karakter awal).
     """
     return (
-        _match_sector(job.get("job_title", ""))
-        or _match_sector(job.get("majors", ""))
-        or _match_sector(
+        _match_job_category(job.get("job_title", ""))
+        or _match_job_category(job.get("majors", ""))
+        or _match_job_category(
             (
                 job.get("qualifications", "") + " "
                 + job.get("job_description", "")
@@ -370,6 +374,163 @@ def classify_sector(job):
         )
         or UNCLASSIFIED_LABEL
     )
+
+
+# =========================================================
+# 4B. KLASIFIKASI SEKTOR INDUSTRI PERUSAHAAN
+# =========================================================
+#
+# Situs tidak mencantumkan bidang usaha perusahaan, jadi sektor industri
+# ditebak dari:
+# 1) nama perusahaan (mis. "Bank", "Hotel", "Cargo", "Farma"),
+# 2) kalimat profil perusahaan di deskripsi
+#    (mis. "... adalah perusahaan yang bergerak di bidang distribusi").
+# Jika tidak ada petunjuk -> "Tidak Terklasifikasi".
+# Aturan SAMA PERSIS dengan scraper Jobnesia/Magenta. Jika mengubah
+# INDUSTRY_RULES, ubah juga di scraper satunya.
+
+INDUSTRY_UNCLASSIFIED = "Tidak Terklasifikasi"
+
+INDUSTRY_RULES = [
+    ("Jasa SDM & Outsourcing", [
+        r"outsourc\w*", r"alih daya", r"manpower", r"staffing",
+        r"penyedia tenaga kerja", r"penyalur tenaga kerja", r"recruitment agency",
+    ]),
+    ("Perbankan & Jasa Keuangan", [
+        r"bank", r"perbankan", r"bca", r"bni", r"bri", r"btn", r"finance",
+        r"financial", r"multi ?finance", r"pembiayaan", r"leasing", r"kredit",
+        r"credit", r"paylater", r"asuransi", r"insurance", r"sekuritas",
+        r"securities", r"investama", r"pegadaian", r"gadai", r"koperasi",
+        r"permodalan", r"danareksa", r"fintech", r"jasa keuangan",
+    ]),
+    ("Pendidikan", [
+        r"edukasi", r"education\w*", r"pendidikan", r"sekolah", r"school",
+        r"sma\w*", r"smk", r"politeknik", r"universitas", r"university",
+        r"kampus", r"akademi", r"academy", r"bimbel", r"bimbingan belajar",
+        r"kursus", r"tutoring", r"les privat", r"institut\w*", r"ruangguru",
+    ]),
+    ("Kesehatan & Farmasi", [
+        r"medika", r"medical", r"klinik", r"clinic", r"hospital",
+        r"rumah sakit", r"farma\w*", r"pharma\w*", r"apotek\w*", r"dental",
+        r"kesehatan", r"healthcare", r"laboratorium klinik", r"optik",
+    ]),
+    ("Akomodasi & Makanan-Minuman", [
+        r"hotel", r"resort", r"suites", r"villa", r"cafe", r"kafe",
+        r"coffee", r"kopi", r"resto\w*", r"eatery", r"kitchen", r"bakery",
+        r"catering", r"f&b", r"food and beverage", r"kuliner", r"waterpark",
+    ]),
+    ("Transportasi & Logistik", [
+        r"cargo", r"logisti\w*", r"express", r"ekspedisi", r"transport\w*",
+        r"shipping", r"maritim", r"pelabuhan", r"pelindo", r"petikemas",
+        r"ferry", r"airlines?", r"kurir", r"courier", r"freight", r"forwarding",
+    ]),
+    ("Konstruksi & Properti", [
+        r"konstruksi", r"kontruksi", r"construction", r"kontraktor",
+        r"properti", r"property", r"realty", r"real estate", r"estate",
+        r"arsitek\w*", r"interior", r"perumahan",
+    ]),
+    ("Industri Pengolahan", [
+        r"industri", r"industry", r"industries", r"manufaktur\w*",
+        r"manufactur\w*", r"pabrik", r"factory", r"plastik", r"textile",
+        r"tekstil", r"garment", r"percetakan", r"printing", r"kemasan",
+        r"packaging", r"baja", r"steel", r"chemical", r"kimia", r"furnitur\w*",
+        r"parfum", r"kosmetik", r"cosmetics?",
+    ]),
+    ("Perdagangan & Ritel", [
+        r"trading", r"perdagangan", r"store", r"shop", r"toko", r"retail",
+        r"ritel", r"distribut\w*", r"supermarket", r"minimarket", r"mart",
+        r"e-?commerce", r"online shop", r"penjualan", r"fashion", r"boutique", r"butik",
+        r"gorden", r"elektronik", r"gadget", r"notebook", r"grosir",
+    ]),
+    ("Teknologi Informasi & Telekomunikasi", [
+        r"telecom\w*", r"telkom\w*", r"telekomunikasi", r"teknologi",
+        r"technolog\w*", r"tech", r"digital", r"software", r"internet",
+        r"start-?up", r"cctv", r"it solutions?", r"sistem informasi", r"saas",
+    ]),
+    ("Otomotif", [
+        r"toyota", r"honda", r"yamaha", r"suzuki", r"daihatsu", r"mitsubishi",
+        r"otomotif", r"automotive", r"dealer", r"bengkel", r"showroom",
+    ]),
+    ("Media, Periklanan & Kreatif", [
+        r"advertising", r"periklanan", r"media", r"film", r"studio",
+        r"creative", r"kreatif", r"digital agency", r"event organi[sz]er",
+        r"entertainment", r"production house", r"photo\w*",
+    ]),
+    ("Energi & Pertambangan", [
+        r"energi", r"energy", r"pertamina", r"mining", r"tambang",
+        r"pertambangan", r"batubara", r"coal", r"oil", r"gas", r"listrik",
+        r"pembangkit", r"petro\w*", r"migas",
+    ]),
+    ("Pertanian & Pangan", [
+        r"agri\w*", r"agro\w*", r"perkebunan", r"plantation", r"pangan",
+        r"sawit", r"perikanan", r"peternakan", r"buah",
+    ]),
+    ("Jasa Hukum & Profesional", [
+        r"law firm", r"lawyer", r"notaris", r"konsultan", r"consult\w*",
+        r"akuntan publik", r"kantor hukum",
+    ]),
+    ("Jasa Lainnya", [
+        r"laundry", r"cleaning service", r"salon", r"spa", r"barbershop",
+    ]),
+]
+
+COMPILED_INDUSTRY_RULES = [
+    (
+        industry,
+        re.compile(r"\b(?:" + "|".join(keywords) + r")\b", re.IGNORECASE),
+    )
+    for industry, keywords in INDUSTRY_RULES
+]
+
+UNKNOWN_COMPANIES = {
+    "", "confidential", "pengiklan anonim", "perusahaan tidak dicantumkan",
+    "tidak dicantumkan",
+}
+
+# Kalimat profil perusahaan di deskripsi, mis.
+# "PT X adalah perusahaan yang bergerak di bidang distribusi alat kesehatan".
+COMPANY_PROFILE_PATTERN = re.compile(
+    r"(?:bergerak (?:di|dalam) bidang"
+    r"|(?:adalah|merupakan) (?:sebuah |salah satu )?perusahaan"
+    r"|is an? (?:leading |growing |fast[- ]growing )?(?:[\w-]+ ){0,3}company"
+    r")([^.;|]{3,100})",
+    re.IGNORECASE,
+)
+
+
+def _match_industry(text):
+    text = re.sub(r"[_\s]+", " ", str(text or "")).strip()
+
+    if not text:
+        return None
+
+    for industry, pattern in COMPILED_INDUSTRY_RULES:
+        if pattern.search(text):
+            return industry
+
+    return None
+
+
+def classify_industry(company, description=""):
+    """Sektor industri: nama perusahaan dulu, lalu kalimat profil di deskripsi."""
+
+    name = re.sub(r"\s+", " ", str(company or "")).strip()
+
+    if name.lower() in UNKNOWN_COMPANIES:
+        return INDUSTRY_UNCLASSIFIED
+
+    by_name = _match_industry(name)
+
+    if by_name:
+        return by_name
+
+    for match in COMPANY_PROFILE_PATTERN.finditer(str(description or "")):
+        by_profile = _match_industry(match.group(0))
+
+        if by_profile:
+            return by_profile
+
+    return INDUSTRY_UNCLASSIFIED
 
 
 # =========================================================
@@ -791,6 +952,7 @@ def get_job_detail(job):
             "job_title": job["job_title"],
             "company": job["company"],
             "sector": "",
+            "job_category": "",
             "location": job["location"],
             "test_location": test_location,
             "education_level": education_level,
@@ -807,8 +969,13 @@ def get_job_detail(job):
             "_is_open": is_open,
         }
 
-        # Klasifikasi kategori berdasarkan informasi lowongan
-        result["sector"] = classify_sector(result)
+        # sector = sektor industri perusahaan,
+        # job_category = kategori pekerjaan
+        result["sector"] = classify_industry(
+            result["company"],
+            result["qualifications"] + " " + result["job_description"],
+        )
+        result["job_category"] = classify_job_category(result)
 
         return result
 
@@ -944,7 +1111,8 @@ def main():
         print("  Penutupan:", detail["closing_date"])
         print("  Pendidikan:", detail["education_level"])
         print("  Jurusan:", detail["majors"])
-        print("  Kategori:", detail["sector"])
+        print("  Sektor industri:", detail["sector"])
+        print("  Kategori:", detail["job_category"])
 
         print(
             "  Status:",
@@ -969,19 +1137,21 @@ def main():
     print("Detail gagal:", detail_failed)
     print("OPEN terverifikasi:", len(saved_data))
 
-    print("\nDISTRIBUSI KATEGORI")
+    for title, column in (
+        ("DISTRIBUSI SEKTOR INDUSTRI", "sector"),
+        ("DISTRIBUSI KATEGORI PEKERJAAN", "job_category"),
+    ):
+        print(f"\n{title}")
 
-    category_counts = {}
+        counts = {}
 
-    for row in saved_data:
-        category = row["sector"]
+        for row in saved_data:
+            counts[row[column]] = counts.get(row[column], 0) + 1
 
-        category_counts[category] = (
-            category_counts.get(category, 0) + 1
-        )
-
-    for category, count in category_counts.items():
-        print(f"{category}: {count}")
+        for label, count in sorted(
+            counts.items(), key=lambda item: -item[1]
+        ):
+            print(f"{label}: {count}")
 
     print("\nPEMERIKSAAN NILAI KOSONG")
 
