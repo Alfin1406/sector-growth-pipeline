@@ -7,7 +7,10 @@ Kebijakan:
 - Kedua sumber diproses dalam SATU transaksi.
 - Jika INSERT gagal, DELETE ikut di-rollback.
 - Sumber lain di tabel tidak disentuh.
-- Target tabel: 27 kolom.
+- Target tabel: 28 kolom (job_category ditambahkan migrasi b3e7c1d94a52).
+
+- Scraper menulis dua kolom: `sector` (SEKTOR INDUSTRI perusahaan) dan
+  `job_category` (KATEGORI PEKERJAAN). Keduanya disimpan apa adanya.
 """
 
 from __future__ import annotations
@@ -205,6 +208,14 @@ def read_csv_records(
                 f"{csv_path.name}: job_title tidak ditemukan. Header: {headers}"
             )
 
+        # sector = sektor industri, job_category = kategori pekerjaan.
+        if "job_category" not in headers:
+            raise ValueError(
+                f"{csv_path.name}: kolom job_category tidak ditemukan. "
+                "Jalankan ulang scraper Jobnesia/Magenta versi terbaru "
+                "sebelum ingest."
+            )
+
         print(f"\nFile: {csv_path.name}")
         print(f"Delimiter: {delimiter!r}")
         print(f"Header: {headers}")
@@ -228,6 +239,7 @@ def read_csv_records(
                 "job_title": get_field(raw, "job_title"),
                 "company": get_field(raw, "company"),
                 "sector": get_field(raw, "sector"),
+                "job_category": get_field(raw, "job_category"),
                 "location": get_field(raw, "location"),
                 "salary": clean_salary(get_field(raw, "salary")),
                 "employment_type": get_field(raw, "employment_type"),
@@ -280,7 +292,7 @@ def read_csv_records(
 
 INSERT_SQL = text("""
     INSERT INTO public.arza_job_portals (
-        source, record_hash, job_title, company, sector, location,
+        source, record_hash, job_title, company, sector, job_category, location,
         salary, employment_type, education_level, experience, skills,
         job_description, published_date, closing_date, job_url,
         work_mode, posting_date, test_location, majors, documents,
@@ -288,7 +300,7 @@ INSERT_SQL = text("""
         scraped_at, created_at, updated_at
     )
     VALUES (
-        :source, :record_hash, :job_title, :company, :sector, :location,
+        :source, :record_hash, :job_title, :company, :sector, :job_category, :location,
         :salary, :employment_type, :education_level, :experience, :skills,
         :job_description, :published_date, :closing_date, :job_url,
         :work_mode, :posting_date, :test_location, :majors, :documents,
