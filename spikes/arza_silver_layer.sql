@@ -20,7 +20,7 @@
 -- 8. Job Portals berisi Jobnesia, Magenta, dan BersamaBUMN.
 --    BersamaBUMN dipindah dari Career Pages ke Job Portals.
 -- 9. Career Pages (migrasi c4a8e2f17b90):
---    - sumber: Alkindo, BCA, Bank Mandiri;
+--    - sumber: Alkindo dan BCA (Bank Mandiri tidak dipakai lagi);
 --    - sector       = sektor industri (label sama dengan Job Portals)
 --      job_category = kategori pekerjaan (aturan sama dengan Job Portals);
 --    - BersamaBUMN disaring dari view (sudah pindah ke Job Portals).
@@ -205,7 +205,7 @@ FROM public.arza_job_portals;
 -- 2. SILVER CAREER PAGES
 -- Cleaning informasi lowongan dan normalisasi status
 -- OPEN, CLOSED, dan UNKNOWN.
--- Sumber: Alkindo, BCA, Bank Mandiri (scraper hanya menyimpan
+-- Sumber: Alkindo dan BCA (scraper hanya menyimpan
 -- lowongan yang masih dibuka). BersamaBUMN tidak ditampilkan
 -- karena sudah masuk Job Portals.
 -- Sesuai migrasi c4a8e2f17b90.
