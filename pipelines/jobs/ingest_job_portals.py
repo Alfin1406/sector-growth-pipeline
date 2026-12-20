@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-Full-refresh ingestion Jobnesia + Magenta ke public.arza_job_portals.
+Full-refresh ingestion Jobnesia + Magenta + BersamaBUMN ke public.arza_job_portals.
 
 Kebijakan:
-- Setiap run mengganti data Jobnesia dan Magenta dengan isi CSV terbaru.
-- Kedua sumber diproses dalam SATU transaksi.
+- Setiap run mengganti data Jobnesia, Magenta, dan BersamaBUMN dengan isi CSV terbaru.
+- Ketiga sumber diproses dalam SATU transaksi.
 - Jika INSERT gagal, DELETE ikut di-rollback.
 - Sumber lain di tabel tidak disentuh.
 - Target tabel: 28 kolom (job_category ditambahkan migrasi b3e7c1d94a52).
@@ -35,9 +35,21 @@ from pipelines.common.db import get_engine_with_retry
 
 DEFAULT_INPUT_DIR = PROJECT_ROOT / "raw_data" / "jobportal"
 
+# Sumber job portal yang di-refresh beserta pola nama file CSV-nya.
+# BersamaBUMN dipindah dari Career Pages ke Job Portal.
+SOURCE_PATTERNS = {
+    "Jobnesia": "jobnesia_jobs*.csv",
+    "Magenta": "magenta_jobs*.csv",
+    "BersamaBUMN": "bersamabumn_jobs*.csv",
+}
+SOURCES = tuple(SOURCE_PATTERNS)
+SOURCES_SQL = ", ".join(f"'{source}'" for source in SOURCES)
+
 PLACEHOLDERS = {
     "", "nan", "none", "null", "tidak dicantumkan",
     "tidak tersedia", "tanggal posting tidak dicantumkan",
+    # Placeholder dari BersamaBUMN.
+    "lowongan perusahaan tidak menampilkan",
 }
 
 
@@ -126,6 +138,8 @@ def normalize_source(value: Any, csv_path: Path) -> str:
         return "Jobnesia"
     if "magenta" in candidate:
         return "Magenta"
+    if "bersamabumn" in candidate:
+        return "BersamaBUMN"
     raise ValueError(
         f"Tidak dapat menentukan sumber untuk {csv_path.name}; "
         f"source={value!r}"
@@ -151,13 +165,9 @@ def make_record_hash(row: dict[str, Any]) -> str:
 
 
 def resolve_csv_files(input_dir: Path) -> dict[str, Path]:
-    patterns = {
-        "Jobnesia": "jobnesia_jobs*.csv",
-        "Magenta": "magenta_jobs*.csv",
-    }
     resolved: dict[str, Path] = {}
 
-    for source, pattern in patterns.items():
+    for source, pattern in SOURCE_PATTERNS.items():
         matches = sorted(input_dir.glob(pattern))
         if not matches:
             raise FileNotFoundError(
@@ -189,7 +199,7 @@ def read_csv_records(
     records: list[dict[str, Any]] = []
 
     with csv_path.open("r", encoding="utf-8-sig", newline="") as file:
-        # CSV Jobnesia dan Magenta menggunakan delimiter titik koma (;).
+        # CSV Jobnesia, Magenta, dan BersamaBUMN memakai delimiter titik koma (;).
         # Jangan menebak delimiter dari isi data karena deskripsi dapat
         # mengandung koma sehingga deteksi otomatis bisa keliru.
         delimiter = ";"
@@ -212,7 +222,7 @@ def read_csv_records(
         if "job_category" not in headers:
             raise ValueError(
                 f"{csv_path.name}: kolom job_category tidak ditemukan. "
-                "Jalankan ulang scraper Jobnesia/Magenta versi terbaru "
+                "Jalankan ulang scraper Jobnesia/Magenta/BersamaBUMN versi terbaru "
                 "sebelum ingest."
             )
 
@@ -312,12 +322,12 @@ INSERT_SQL = text("""
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Full refresh Jobnesia + Magenta ke Neon DB."
+        description="Full refresh Jobnesia + Magenta + BersamaBUMN ke Neon DB."
     )
     parser.add_argument(
         "--input-dir",
         default=str(DEFAULT_INPUT_DIR),
-        help="Folder CSV Jobnesia dan Magenta.",
+        help="Folder CSV Jobnesia, Magenta, dan BersamaBUMN.",
     )
     args = parser.parse_args()
     input_dir = Path(args.input_dir).expanduser()
@@ -332,7 +342,7 @@ def main() -> int:
 
     engine = None
     try:
-        # Baca dan validasi KEDUA file sebelum DELETE apa pun.
+        # Baca dan validasi SEMUA file sebelum DELETE apa pun.
         csv_files = resolve_csv_files(input_dir)
         all_records: list[dict[str, Any]] = []
         counts: dict[str, int] = {}
@@ -342,14 +352,14 @@ def main() -> int:
         print("=" * 70)
         print(f"Folder CSV: {input_dir}")
 
-        for source in ("Jobnesia", "Magenta"):
+        for source in SOURCES:
             records = read_csv_records(csv_files[source], source)
             counts[source] = len(records)
             all_records.extend(records)
             print(f"[SIAP] {source}: {len(records)} record valid.")
 
         print("\nData yang akan menggantikan data lama:")
-        for source in ("Jobnesia", "Magenta"):
+        for source in SOURCES:
             print(f"- {source}: {counts[source]}")
         print(f"- Total: {len(all_records)}")
 
@@ -363,24 +373,24 @@ def main() -> int:
         # DELETE + INSERT dalam satu transaksi.
         # Kegagalan INSERT menyebabkan DELETE ikut rollback.
         with engine.begin() as conn:
-            deleted = conn.execute(text("""
+            deleted = conn.execute(text(f"""
                 DELETE FROM public.arza_job_portals
-                WHERE source IN ('Jobnesia', 'Magenta')
+                WHERE source IN ({SOURCES_SQL})
             """)).rowcount
 
             print(f"\nBaris lama yang diganti: {deleted}")
 
             conn.execute(INSERT_SQL, all_records)
 
-            final_rows = conn.execute(text("""
+            final_rows = conn.execute(text(f"""
                 SELECT source, COUNT(*) AS total
                 FROM public.arza_job_portals
-                WHERE source IN ('Jobnesia', 'Magenta')
+                WHERE source IN ({SOURCES_SQL})
                 GROUP BY source
             """)).all()
             final_counts = {source: total for source, total in final_rows}
 
-            for source in ("Jobnesia", "Magenta"):
+            for source in SOURCES:
                 actual = final_counts.get(source, 0)
                 if actual != counts[source]:
                     raise RuntimeError(
@@ -391,7 +401,7 @@ def main() -> int:
         print("\n" + "=" * 70)
         print("FULL REFRESH BERHASIL")
         print("=" * 70)
-        for source in ("Jobnesia", "Magenta"):
+        for source in SOURCES:
             print(f"- {source}: {counts[source]}")
         print(f"- Total: {sum(counts.values())}")
         print("Transaksi sudah di-commit.")

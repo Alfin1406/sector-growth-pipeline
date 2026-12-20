@@ -1,4 +1,3 @@
-
 -- =========================================================
 -- ARZA - SILVER LAYER
 -- Person 2
@@ -18,13 +17,20 @@
 --                   (mis. Sales & Marketing, Information Technology)
 -- 7. File ini dokumentasi. Perubahan view di Neon dilakukan lewat
 --    migrasi Alembic di database/migrations/versions/.
+-- 8. Job Portals berisi Jobnesia, Magenta, dan BersamaBUMN.
+--    BersamaBUMN dipindah dari Career Pages ke Job Portals.
+-- 9. Career Pages (migrasi c4a8e2f17b90):
+--    - sumber: Alkindo, BCA, Bank Mandiri;
+--    - sector       = sektor industri (label sama dengan Job Portals)
+--      job_category = kategori pekerjaan (aturan sama dengan Job Portals);
+--    - BersamaBUMN disaring dari view (sudah pindah ke Job Portals).
 -- =========================================================
 
 
 -- =========================================================
 -- 1. SILVER JOB PORTALS
--- Cleaning dan normalisasi data Jobnesia dan Magenta.
--- Seluruh informasi penting dari kedua sumber dipertahankan.
+-- Cleaning dan normalisasi data Jobnesia, Magenta, dan BersamaBUMN.
+-- Seluruh informasi penting dari ketiga sumber dipertahankan.
 -- =========================================================
 
 CREATE OR REPLACE VIEW public.silver_arza_job_portals AS
@@ -199,23 +205,103 @@ FROM public.arza_job_portals;
 -- 2. SILVER CAREER PAGES
 -- Cleaning informasi lowongan dan normalisasi status
 -- OPEN, CLOSED, dan UNKNOWN.
--- Data historis tetap dipertahankan.
+-- Sumber: Alkindo, BCA, Bank Mandiri (scraper hanya menyimpan
+-- lowongan yang masih dibuka). BersamaBUMN tidak ditampilkan
+-- karena sudah masuk Job Portals.
+-- Sesuai migrasi c4a8e2f17b90.
 -- =========================================================
 
 CREATE OR REPLACE VIEW public.silver_arza_career_pages AS
 SELECT
     TRIM(source) AS source,
-    NULLIF(TRIM(job_title), '') AS job_title,
-    NULLIF(TRIM(company), '') AS company,
-    NULLIF(TRIM(sector), '') AS sector,
-    NULLIF(TRIM(location), '') AS location,
-    NULLIF(TRIM(employment_type), '') AS employment_type,
-    NULLIF(TRIM(category), '') AS category,
-    NULLIF(TRIM(education), '') AS education,
-    NULLIF(TRIM(experience), '') AS experience,
-    NULLIF(TRIM(description), '') AS description,
+
+    CASE
+        WHEN LOWER(TRIM(job_title)) IN (
+            '',
+            'tidak dicantumkan',
+            'lowongan perusahaan tidak menampilkan'
+        ) THEN NULL
+        ELSE TRIM(job_title)
+    END AS job_title,
+
+    CASE
+        WHEN LOWER(TRIM(company)) IN (
+            '',
+            'tidak dicantumkan',
+            'lowongan perusahaan tidak menampilkan'
+        ) THEN NULL
+        ELSE TRIM(company)
+    END AS company,
+
+    -- Sektor industri perusahaan.
+    CASE
+        WHEN LOWER(TRIM(sector)) IN (
+            '',
+            'tidak dicantumkan',
+            'lowongan perusahaan tidak menampilkan',
+            'tidak terklasifikasi'
+        ) THEN NULL
+        ELSE TRIM(sector)
+    END AS sector,
+
+    CASE
+        WHEN LOWER(TRIM(location)) IN (
+            '',
+            'tidak dicantumkan',
+            'lowongan perusahaan tidak menampilkan'
+        ) THEN NULL
+        ELSE TRIM(location)
+    END AS location,
+
+    CASE
+        WHEN LOWER(TRIM(employment_type)) IN (
+            '',
+            'tidak dicantumkan',
+            'lowongan perusahaan tidak menampilkan'
+        ) THEN NULL
+        ELSE TRIM(employment_type)
+    END AS employment_type,
+
+    -- Kategori/jalur asli dari situs (mis. Fresh Graduate).
+    CASE
+        WHEN LOWER(TRIM(category)) IN (
+            '',
+            'tidak dicantumkan',
+            'lowongan perusahaan tidak menampilkan'
+        ) THEN NULL
+        ELSE TRIM(category)
+    END AS category,
+
+    CASE
+        WHEN LOWER(TRIM(education)) IN (
+            '',
+            'tidak dicantumkan',
+            'lowongan perusahaan tidak menampilkan'
+        ) THEN NULL
+        ELSE TRIM(education)
+    END AS education,
+
+    CASE
+        WHEN LOWER(TRIM(experience)) IN (
+            '',
+            'tidak dicantumkan',
+            'lowongan perusahaan tidak menampilkan'
+        ) THEN NULL
+        ELSE TRIM(experience)
+    END AS experience,
+
+    CASE
+        WHEN LOWER(TRIM(description)) IN (
+            '',
+            'tidak dicantumkan',
+            'lowongan perusahaan tidak menampilkan'
+        ) THEN NULL
+        ELSE TRIM(description)
+    END AS description,
+
     date_posted,
     deadline,
+
     NULLIF(TRIM(job_url), '') AS job_url,
 
     CASE
@@ -224,9 +310,22 @@ SELECT
         ELSE 'UNKNOWN'
     END AS status_clean,
 
-    scraped_at
+    scraped_at,
 
-FROM public.arza_career_pages;
+    -- Kategori pekerjaan (kolom baru, migrasi c4a8e2f17b90).
+    CASE
+        WHEN LOWER(TRIM(job_category)) IN (
+            '',
+            'tidak dicantumkan',
+            'lowongan perusahaan tidak menampilkan',
+            'other / unclassified'
+        ) THEN NULL
+        ELSE TRIM(job_category)
+    END AS job_category
+
+FROM public.arza_career_pages
+-- BersamaBUMN sudah pindah ke Job Portals (arza_job_portals).
+WHERE LOWER(TRIM(COALESCE(source, ''))) <> 'bersamabumn';
 
 
 -- =========================================================
