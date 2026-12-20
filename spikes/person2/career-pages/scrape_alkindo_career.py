@@ -1,3 +1,8 @@
+"""
+Scraper Career Page PT Alkindo Naratama Tbk.
+Output: raw_data/careerpages/alkindo_jobs.csv
+Kolom sector & job_category disamakan dengan job portal.
+"""
 
 import requests
 import csv
@@ -36,25 +41,343 @@ SKILL_KEYWORDS = [
     "negosiasi", "administrasi"
 ]
 
-FIELDNAMES = [
+COMPANY = "PT Alkindo Naratama Tbk"
+SECTOR = "Industri Pengolahan"  # label standar (sebelumnya "Manufaktur/Kemasan")
+SOURCE = "Alkindo Career"
+
+
+# ==========================================================
+# STANDAR KOLOM (DISAMAKAN DENGAN JOB PORTAL)
+# ==========================================================
+#
+# - sector       = SEKTOR INDUSTRI perusahaan, label sama dengan job portal
+#                  (mis. "Perbankan & Jasa Keuangan", "Industri Pengolahan").
+# - job_category = KATEGORI PEKERJAAN, aturan sama dengan scraper
+#                  Jobnesia, Magenta, dan BersamaBUMN.
+# - category     = kategori/jalur asli dari situs (mis. "Fresh Graduate",
+#                  "Kriya Mandiri"). Disimpan apa adanya sebagai info.
+# - Tanggal (date_posted, deadline) disimpan format ISO: YYYY-MM-DD.
+# - Kolom yang KOSONG DI SEMUA BARIS tidak ditulis ke CSV.
+#   Kolom yang hanya kosong di sebagian baris diisi "Tidak dicantumkan".
+# - Format CSV sama dengan job portal: delimiter ";", semua nilai
+#   diberi tanda kutip, encoding utf-8-sig.
+
+CSV_COLUMNS = [
     "job_title",
     "company",
     "sector",
+    "job_category",
     "location",
-    "date_posted",
-    "skills",
-    "description",
+    "test_location",
     "employment_type",
     "education",
     "experience",
+    "skills",
+    "date_posted",
     "deadline",
+    "category",
+    "description",
     "requirements",
-    "status",
     "application_url",
     "job_url",
     "source",
-    "scraped_at"
+    "status",
+    "scraped_at",
 ]
+
+# Kolom wajib: selalu ditulis walaupun kosong.
+REQUIRED_COLUMNS = {
+    "job_title", "company", "sector", "job_category",
+    "job_url", "source", "status", "scraped_at",
+}
+
+MISSING_LABELS = {
+    "sector": "Tidak Terklasifikasi",
+    "job_category": "Other / Unclassified",
+    "status": "UNKNOWN",
+}
+DEFAULT_MISSING_LABEL = "Tidak dicantumkan"
+
+MONTH_NUMBERS = {
+    "januari": 1, "jan": 1, "january": 1,
+    "februari": 2, "feb": 2, "february": 2,
+    "maret": 3, "mar": 3, "march": 3,
+    "april": 4, "apr": 4,
+    "mei": 5, "may": 5,
+    "juni": 6, "jun": 6, "june": 6,
+    "juli": 7, "jul": 7, "july": 7,
+    "agustus": 8, "agu": 8, "agt": 8, "aug": 8, "august": 8,
+    "september": 9, "sep": 9, "sept": 9,
+    "oktober": 10, "okt": 10, "oct": 10, "october": 10,
+    "november": 11, "nov": 11, "nop": 11,
+    "desember": 12, "des": 12, "dec": 12, "december": 12,
+}
+
+
+def squash_text(value):
+    """Rapikan spasi, tab, dan baris baru."""
+    if value is None:
+        return ""
+    return re.sub(r"\s+", " ", str(value)).strip()
+
+
+def to_iso_date(value):
+    """'31 Desember 2026' / '11 Nov 2026' / '31-12-2026' -> '2026-12-31'."""
+    value = squash_text(value)
+    if not value:
+        return ""
+
+    match = re.fullmatch(r"(\d{1,2})\s+([A-Za-z]+)\.?\s+(\d{4})", value)
+    if match:
+        day, month_name, year = match.groups()
+        month = MONTH_NUMBERS.get(month_name.lower())
+        if month:
+            try:
+                return datetime(int(year), month, int(day)).strftime("%Y-%m-%d")
+            except ValueError:
+                return value
+
+    for fmt in ("%d-%m-%Y", "%d/%m/%Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(value, fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+
+    return value
+
+
+def status_from_deadline(deadline_iso):
+    """OPEN jika deadline belum lewat, CLOSED jika sudah lewat."""
+    try:
+        deadline = datetime.strptime(deadline_iso, "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        return "UNKNOWN"
+    return "OPEN" if deadline >= datetime.now().date() else "CLOSED"
+
+
+# ==========================================================
+# KLASIFIKASI KATEGORI PEKERJAAN (job_category)
+# ==========================================================
+#
+# Aturan SAMA PERSIS dengan scraper Jobnesia, Magenta, dan BersamaBUMN.
+# Jika mengubah JOB_CATEGORY_RULES, ubah juga di scraper lainnya.
+# Urutan pengecekan: judul -> petunjuk tambahan (divisi/kategori situs)
+# -> deskripsi (300 karakter awal).
+
+JOB_CATEGORY_RULES = [
+    (
+        "Human Resources",
+        [
+            r"human resources?", r"hrd?", r"hrbp", r"recruit\w*",
+            r"rekrutmen", r"talent acquisition", r"personalia",
+            r"sdm", r"people development", r"corporate culture",
+            r"budaya perusahaan",
+        ],
+    ),
+    (
+        "Information Technology",
+        [
+            # "IT" hanya dihitung jika ditulis huruf besar, agar kata
+            # bahasa Inggris "it" di deskripsi tidak terbaca sebagai IT.
+            r"(?-i:IT)", r"it support", r"information technology",
+            r"teknologi informasi", r"data (?:analyst|engineer|scientist)",
+            r"business intelligence", r"software", r"programmer",
+            r"developer", r"web", r"full ?stack", r"front ?end",
+            r"back ?end", r"devops", r"system analyst", r"network",
+            r"jaringan", r"cyber security", r"database", r"ui ?/? ?ux",
+            r"informatika", r"sistem informasi",
+        ],
+    ),
+    (
+        "Financial Services",
+        [
+            r"accounting", r"accountant", r"akuntan\w*", r"finance",
+            r"keuangan", r"pajak", r"perpajakan", r"tax", r"auditor",
+            r"audit", r"treasury", r"investasi", r"bookkeeper",
+            r"kasir", r"cashier",
+        ],
+    ),
+    (
+        "Sales & Marketing",
+        [
+            r"sales", r"marketing", r"pemasaran", r"telesales",
+            r"telemarketing", r"business development",
+            r"account executive", r"relationship (?:officer|manager)",
+            r"so[cs]ial media", r"content creator", r"brand",
+            r"canvasser", r"spg", r"spb",
+        ],
+    ),
+    (
+        "Education",
+        [
+            r"guru", r"teacher", r"dosen", r"lecturer", r"tutor",
+            r"pengajar", r"kepala sekolah",
+        ],
+    ),
+    (
+        "Hospitality & Tourism",
+        [
+            r"hotel", r"resort", r"spa", r"beauty", r"waiter",
+            r"waitress", r"housekeeping", r"chef", r"cook", r"barista",
+            r"pramusaji", r"front office", r"receptionist", r"f&b",
+        ],
+    ),
+    (
+        "Healthcare",
+        [
+            r"dokter", r"doctor", r"perawat", r"keperawatan", r"nurse",
+            r"ners", r"bidan", r"kebidanan", r"apoteker", r"farmasi",
+            r"pharmacist", r"medis", r"medical", r"mcu", r"terapis",
+            r"therapist",
+        ],
+    ),
+    (
+        "Design & Creative",
+        [
+            r"designer", r"desain\w*", r"illustrator", r"video editor",
+            r"photographer", r"fotografer", r"multimedia", r"editor",
+        ],
+    ),
+    (
+        "Legal",
+        [
+            r"legal", r"lawyer", r"hukum", r"compliance", r"paralegal",
+            r"notaris",
+        ],
+    ),
+    (
+        "Engineering",
+        [
+            r"engineer\w*", r"teknisi", r"technician", r"maintenance",
+            r"mekanik", r"electrical", r"mechanical", r"drafter",
+            r"quality (?:control|assurance)", r"qc", r"qa",
+            r"teknik \w+", r"perkapalan",
+        ],
+    ),
+    (
+        "Logistics & Supply Chain",
+        [
+            r"logisti\w*", r"warehouse", r"gudang", r"supply chain",
+            r"procurement", r"purchasing", r"pengadaan", r"inventory",
+            r"driver", r"sopir", r"kurir", r"courier", r"ekspedisi",
+        ],
+    ),
+    (
+        "Administration",
+        [
+            r"admin\w*", r"administrasi", r"data entry", r"secretary",
+            r"sekretaris", r"sekretariat", r"office assistant",
+            r"document control", r"business support", r"perkantoran",
+        ],
+    ),
+    (
+        "Operations",
+        [
+            r"operator", r"operasional", r"operasi", r"operation\w*",
+            r"produksi", r"production", r"supervisor",
+            r"project (?:officer|coordinator|manager)", r"staff toko",
+            r"crew", r"k3l?", r"hse", r"keselamatan",
+        ],
+    ),
+    (
+        "Management & Strategy",
+        [
+            r"perencanaan perusahaan", r"corporate planning",
+            r"kinerja perusahaan", r"manajemen risiko", r"risk management",
+            r"strategi\w*", r"strategic planning", r"management trainee",
+            r"management development", r"management support",
+            r"project management",
+        ],
+    ),
+]
+
+# Kompilasi sekali di awal agar proses klasifikasi lebih cepat.
+COMPILED_JOB_CATEGORY_RULES = [
+    (
+        category,
+        re.compile(r"\b(?:" + "|".join(keywords) + r")\b", re.IGNORECASE),
+    )
+    for category, keywords in JOB_CATEGORY_RULES
+]
+
+
+JOB_CATEGORY_UNCLASSIFIED = "Other / Unclassified"
+
+
+def _match_job_category(text):
+    text = squash_text(text).replace("_", " ")
+
+    if not text:
+        return None
+
+    for category, pattern in COMPILED_JOB_CATEGORY_RULES:
+        if pattern.search(text):
+            return category
+
+    return None
+
+
+def classify_job_category(job_title, *hints, description=""):
+    for text in (job_title, *hints, squash_text(description)[:300]):
+        category = _match_job_category(text)
+        if category:
+            return category
+    return JOB_CATEGORY_UNCLASSIFIED
+
+
+# ==========================================================
+# SIMPAN CSV
+# ==========================================================
+
+def save_career_csv(records, output_file):
+    """
+    Tulis CSV dengan kolom standar. Kolom opsional yang kosong di
+    semua baris dibuang; sisa nilai kosong diberi label standar.
+    """
+    output_file = Path(output_file)
+    output_file.parent.mkdir(parents=True, exist_ok=True)
+
+    rows = [
+        {column: squash_text(record.get(column)) for column in CSV_COLUMNS}
+        for record in records
+    ]
+
+    columns = [
+        column for column in CSV_COLUMNS
+        if column in REQUIRED_COLUMNS or any(row[column] for row in rows)
+    ]
+    dropped = [column for column in CSV_COLUMNS if column not in columns]
+
+    for row in rows:
+        for column in columns:
+            if not row[column]:
+                row[column] = MISSING_LABELS.get(column, DEFAULT_MISSING_LABEL)
+
+    with output_file.open("w", newline="", encoding="utf-8-sig") as file:
+        writer = csv.DictWriter(
+            file,
+            fieldnames=columns,
+            delimiter=";",
+            quoting=csv.QUOTE_ALL,
+            extrasaction="ignore",
+        )
+        writer.writeheader()
+        writer.writerows(rows)
+
+    print(f"\nCSV tersimpan : {output_file}")
+    print(f"Kolom ditulis : {len(columns)} -> {', '.join(columns)}")
+    print(f"Kolom dibuang (kosong semua): {', '.join(dropped) or '-'}")
+
+    for column in ("sector", "job_category", "status"):
+        counts = {}
+        for row in rows:
+            counts[row[column]] = counts.get(row[column], 0) + 1
+        print(f"\nDistribusi {column}:")
+        for label, total in sorted(counts.items(), key=lambda x: (-x[1], x[0])):
+            print(f"  {label:<40} {total}")
+
+    return rows
+
 
 
 # ==========================================================
@@ -335,21 +658,27 @@ for index, job in enumerate(active_jobs, 1):
 
     record = {
         "job_title": clean_text(job_title),
-        "company": "PT Alkindo Naratama Tbk",
-        "sector": "Manufaktur/Kemasan",
+        "company": COMPANY,
+        "sector": SECTOR,
+        "job_category": classify_job_category(
+            job_title,
+            description=description,
+        ),
         "location": "",
-        "date_posted": clean_text(date_posted),
+        "date_posted": to_iso_date(date_posted),
         "skills": clean_text(skills),
         "description": clean_text(description),
         "employment_type": "",
         "education": clean_text(education),
         "experience": clean_text(experience),
-        "deadline": clean_text(deadline),
+        "deadline": to_iso_date(deadline),
+        "category": "",
         "requirements": clean_text(requirements),
+        # Scraper hanya mengambil lowongan berstatus "Aktif".
         "status": "OPEN",
         "application_url": clean_text(application_url),
         "job_url": URL + "#" + job["modal_id"],
-        "source": "Alkindo Career",
+        "source": SOURCE,
         "scraped_at": datetime.now().strftime(
             "%Y-%m-%d %H:%M:%S"
         )
@@ -357,6 +686,7 @@ for index, job in enumerate(active_jobs, 1):
 
     records.append(record)
 
+    print(f"  Kategori   : {record['job_category']}")
     print(f"  Pendidikan : {education or '-'}")
     print(f"  Deadline   : {deadline or '-'}")
     print(f"  Skills     : {skills or '-'}")
@@ -372,10 +702,10 @@ print("\n[TAHAP 4] Membersihkan dan memvalidasi data...")
 
 for record in records:
 
-    for field in FIELDNAMES:
+    for field, value in record.items():
 
-        if isinstance(record[field], str):
-            record[field] = clean_text(record[field])
+        if isinstance(value, str):
+            record[field] = clean_text(value)
 
 print("Pembersihan teks selesai.")
 print("Baris baru dan spasi berlebih telah dibersihkan.")
@@ -387,22 +717,7 @@ print("Baris baru dan spasi berlebih telah dibersihkan.")
 
 print("\n[TAHAP 5] Menyimpan data ke CSV...")
 
-with open(
-    OUTPUT_FILE,
-    "w",
-    newline="",
-    encoding="utf-8-sig"
-) as file:
-
-    writer = csv.DictWriter(
-        file,
-        fieldnames=FIELDNAMES,
-        delimiter=";",
-        quoting=csv.QUOTE_MINIMAL
-    )
-
-    writer.writeheader()
-    writer.writerows(records)
+save_career_csv(records, OUTPUT_FILE)
 
 
 # ==========================================================
@@ -413,11 +728,11 @@ print("\n[TAHAP 6] Validasi kelengkapan data...")
 
 print("\nKelengkapan kolom:")
 
-for field in FIELDNAMES:
+for field in CSV_COLUMNS:
 
     filled = sum(
         1 for row in records
-        if str(row[field]).strip()
+        if str(row.get(field, "")).strip()
     )
 
     print(
@@ -452,7 +767,7 @@ print(
 )
 
 print(f"\nFile CSV : {OUTPUT_FILE}")
-print("Delimiter: Semicolon (;)")
+print("Delimiter: Semicolon (;), semua nilai dikutip")
 print("Encoding : UTF-8-SIG")
 print("Format   : Satu lowongan per baris")
 

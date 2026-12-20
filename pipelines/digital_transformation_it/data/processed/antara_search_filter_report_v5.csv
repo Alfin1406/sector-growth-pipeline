@@ -1,15 +1,15 @@
 ﻿metric,value
 total_articles,96
-status_Relevan,21
-status_Perlu Tinjau,39
-status_Di Luar Cakupan,36
+status_Relevan,20
+status_Perlu Tinjau,41
+status_Di Luar Cakupan,35
 relevant_topic_Cloud Enterprise,6
-relevant_topic_Cyber Security,6
+relevant_topic_Cyber Security,5
 relevant_topic_Digital Transformation,5
 relevant_topic_Enterprise Software,4
-promoted_review_to_relevant,8
+promoted_review_to_relevant,7
 demoted_relevant_to_review,7
-moved_review_to_out_of_scope,23
+moved_review_to_out_of_scope,22
 summary_truncated_rows,96
 duplicate_article_id,0
 duplicate_url,0
