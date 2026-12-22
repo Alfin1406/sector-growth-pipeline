@@ -1,4 +1,3 @@
-
 import os
 import re
 import time
@@ -32,6 +31,24 @@ OUTPUT_DIR = os.path.join(
 
 HS_CODES = [f"{i:02d}" for i in range(1, 100)]
 
+# Ambil tahun berjalan; jika belum tersedia (awal tahun), mundur ke tahun sebelumnya
+# (sama dengan DAG Airflow sector_growth/bps).
+MAX_YEARS_BACK = 2
+
+# Jeda antar request (lokal: 1 detik seperti semula; di Airflow server 3 detik).
+# Kalau sesekali kena batas BPS (HTTP 429), script otomatis menunggu lalu lanjut.
+REQUEST_DELAY_SECONDS = 1
+MAX_ATTEMPTS = 6
+
+MONTH_NAMES = {
+    1: "Januari", 2: "Februari",
+    3: "Maret", 4: "April",
+    5: "Mei", 6: "Juni",
+    7: "Juli", 8: "Agustus",
+    9: "September", 10: "Oktober",
+    11: "November", 12: "Desember"
+}
+
 HEADERS = {
     "User-Agent": "Mozilla/5.0"
 }
@@ -43,6 +60,16 @@ os.makedirs(OUTPUT_DIR, exist_ok=True)
 # AMBIL DATA DARI BPS API
 # =========================================================
 
+def retry_wait(response, attempt):
+    """Lama tunggu sebelum mencoba lagi; ikuti header Retry-After bila ada."""
+    retry_after = response.headers.get("Retry-After") if response is not None else None
+    if retry_after and str(retry_after).strip().isdigit():
+        return min(float(retry_after), 300.0)
+    if response is not None and response.status_code == 429:
+        return 60.0 * attempt          # 60, 120, 180, ... detik
+    return 5.0 * attempt
+
+
 def fetch_exim(source, hs_code, year):
     url = (
         f"{BASE_URL}/sumber/{source}"
@@ -53,7 +80,8 @@ def fetch_exim(source, hs_code, year):
         f"/key/{API_KEY}/"
     )
 
-    for attempt in range(3):
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        response = None
         try:
             response = requests.get(
                 url,
@@ -75,13 +103,21 @@ def fetch_exim(source, hs_code, year):
             return result.get("data", [])
 
         except Exception as error:
-            if attempt == 2:
+            # Sembunyikan API key dari pesan error.
+            message = str(error).replace(API_KEY, "***")
+
+            if attempt == MAX_ATTEMPTS:
                 raise RuntimeError(
                     f"Gagal mengambil tahun {year}, "
-                    f"HS {hs_code}, sumber {source}: {error}"
-                )
+                    f"HS {hs_code}, sumber {source}: {message}"
+                ) from None
 
-            time.sleep(3 * (attempt + 1))
+            wait = retry_wait(response, attempt)
+            print(
+                f"  Percobaan {attempt}/{MAX_ATTEMPTS} gagal "
+                f"({message[:80]}); tunggu {wait:.0f} detik..."
+            )
+            time.sleep(wait)
 
     return []
 
@@ -158,8 +194,8 @@ def collect_all_data(year):
 
             all_records.extend(normalized)
 
-            # Jeda agar tidak membebani API BPS
-            time.sleep(1)
+            # Jeda agar tidak kena batas request API BPS
+            time.sleep(REQUEST_DELAY_SECONDS)
 
     return pd.DataFrame(all_records)
 
@@ -203,17 +239,9 @@ def create_monthly_file(df):
     )
 
     result = result.fillna(0)
+    result = result.sort_values(["year", "month"])
 
-    month_names = {
-        1: "Januari", 2: "Februari",
-        3: "Maret", 4: "April",
-        5: "Mei", 6: "Juni",
-        7: "Juli", 8: "Agustus",
-        9: "September", 10: "Oktober",
-        11: "November", 12: "Desember"
-    }
-
-    result["Bulan"] = result["month"].map(month_names)
+    result["Bulan"] = result["month"].map(MONTH_NAMES)
     result["Tahun"] = result["year"]
 
     result = result[[
@@ -224,13 +252,6 @@ def create_monthly_file(df):
         "Nilai Impor (USD)",
         "Berat Impor (Kg)"
     ]]
-
-    result = result.sort_values(
-        ["Tahun", "Bulan"],
-        key=lambda col: col.map(
-            {name: number for number, name in month_names.items()}
-        ) if col.name == "Bulan" else col
-    )
 
     result.to_csv(
         f"{OUTPUT_DIR}/bps_ekspor_impor_bulanan.csv",
@@ -243,31 +264,16 @@ def create_monthly_file(df):
 
 
 # =========================================================
-# FILE 2: EKSPOR IMPOR HS 2 DIGIT BULAN TERBARU
+# FILE 2: EKSPOR IMPOR HS 2 DIGIT SETIAP BULAN
 # =========================================================
 
 def create_hs2_file(df):
     if df.empty:
         raise ValueError("Data HS tidak tersedia.")
 
-    latest_period = (
-        df[["year", "month"]]
-        .drop_duplicates()
-        .sort_values(["year", "month"])
-        .iloc[-1]
-    )
-
-    latest_year = int(latest_period["year"])
-    latest_month = int(latest_period["month"])
-
-    september = df[
-        (df["year"] == latest_year) &
-        (df["month"] == latest_month)
-    ].copy()
-
     grouped = (
-        september.groupby(
-            ["hs_code", "hs_description", "source"]
+        df.groupby(
+            ["year", "month", "hs_code", "hs_description", "source"]
         )[["value", "netweight"]]
         .sum()
         .reset_index()
@@ -292,28 +298,19 @@ def create_hs2_file(df):
     result = pd.merge(
         export,
         import_,
-        on=["hs_code", "hs_description"],
+        on=["year", "month", "hs_code", "hs_description"],
         how="outer"
     )
 
     result = result.fillna(0)
+    result = result.sort_values(["year", "month", "hs_description"])
 
     result = result.rename(columns={
         "hs_description": "Kode HS dan Deskripsi"
     })
 
-    result["Tahun"] = latest_year
-
-    month_names = {
-        1: "Januari", 2: "Februari",
-        3: "Maret", 4: "April",
-        5: "Mei", 6: "Juni",
-        7: "Juli", 8: "Agustus",
-        9: "September", 10: "Oktober",
-        11: "November", 12: "Desember"
-    }
-
-    result["Bulan"] = month_names[latest_month]
+    result["Tahun"] = result["year"]
+    result["Bulan"] = result["month"].map(MONTH_NAMES)
 
     result = result[[
         "Tahun",
@@ -325,18 +322,19 @@ def create_hs2_file(df):
         "Berat Impor (Kg)"
     ]]
 
-    result = result.sort_values("Kode HS dan Deskripsi")
-
     result.to_csv(
-        f"{OUTPUT_DIR}/bps_ekspor_impor_hs2_bulanan_terbaru.csv",
+        f"{OUTPUT_DIR}/bps_ekspor_impor_hs2_bulanan.csv",
         index=False,
         encoding="utf-8-sig"
     )
 
+    periods = result[["Tahun", "Bulan"]].drop_duplicates()
+    first, last = periods.iloc[0], periods.iloc[-1]
+
     print("\nFile HS 2 Digit berhasil dibuat.")
-    print("Periode:", month_names[latest_month], latest_year)
+    print(f"Periode: {first['Bulan']} {first['Tahun']} - {last['Bulan']} {last['Tahun']} ({len(periods)} bulan)")
     print("Jumlah baris:", len(result))
-    print(result.head(10).to_string(index=False))
+    print(result.tail(5).to_string(index=False))
 
 
 # =========================================================
@@ -356,8 +354,8 @@ def main():
     df = pd.DataFrame()
 
     # Coba tahun berjalan terlebih dahulu.
-    # Jika belum tersedia, coba maksimal 2 tahun sebelumnya.
-    for year in range(CURRENT_YEAR, CURRENT_YEAR - 3, -1):
+    # Jika belum tersedia (misalnya awal Januari), coba tahun sebelumnya.
+    for year in range(CURRENT_YEAR, CURRENT_YEAR - MAX_YEARS_BACK - 1, -1):
 
         print(f"\nMencoba mengambil data tahun {year}...")
 
@@ -371,7 +369,7 @@ def main():
 
     if df.empty:
         raise ValueError(
-            "Data BPS tidak ditemukan dalam 3 tahun terakhir."
+            f"Data BPS tidak ditemukan dalam {MAX_YEARS_BACK + 1} tahun terakhir."
         )
 
     print("\nTotal record API:", len(df))
