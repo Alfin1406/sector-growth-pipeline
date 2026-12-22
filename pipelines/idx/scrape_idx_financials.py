@@ -41,8 +41,37 @@ METRIC_KEYS = [
     "TotalEkuitas_PriorYear",
 ]
 
-# Prioritaskan 1321000 lalu fallback ke varian sheet Laba Rugi XBRL IDX lainnya
-PROFIT_LOSS_SHEETS = ["1321000", "1311000", "1322000", "1312000"]
+# Fokus korporasi non-keuangan:
+# - 1xxxxxx : Korporasi Umum (General)
+# - 1xxxxxxm: Pertambangan & Energi (Mining)
+# - 2xxxxxx : Properti, Real Estat & Konstruksi
+# Sektor perbankan/asuransi/pembiayaan sengaja tidak dimasukkan karena struktur DER-nya berbeda.
+GENERAL_INFO_SHEETS = ["1000000", "1000000m"]
+
+BALANCE_SHEET_SHEETS = [
+    "1210000",
+    "1220000",
+    "1210000m",
+    "1220000m",
+    "2210000",
+    "2220000",
+]
+
+# Prioritaskan sheet Laba Rugi standar (13xxxxx), lalu tambang (13xxxxxm) & properti (23xxxxx)
+PROFIT_LOSS_SHEETS = [
+    "1321000",
+    "1311000",
+    "1322000",
+    "1312000",
+    "1321000m",
+    "1311000m",
+    "1322000m",
+    "1312000m",
+    "2321000",
+    "2311000",
+    "2322000",
+    "2312000",
+]
 
 REVENUE_LABELS = [
     "Penjualan dan pendapatan usaha",
@@ -176,22 +205,47 @@ def _extract_row_pair(df: pd.DataFrame, labels: list[str]) -> tuple[float | None
         return None, None
     col0 = df[0].astype(str).str.strip()
     for lbl in labels:
-        row = df[col0 == lbl]
-        if not row.empty:
-            cur = _to_float(row.iloc[0, 1])
-            pri = _to_float(row.iloc[0, 2])
+        matches = df[col0 == lbl]
+        for _, r in matches.iterrows():
+            cur = _to_float(r.iloc[1])
+            pri = _to_float(r.iloc[2])
             if cur is not None or pri is not None:
                 return cur, pri
     return None, None
 
 
+def _extract_balance_sheet(xls: pd.ExcelFile) -> dict[str, float] | None:
+    """Ekstrak 8 metrik Neraca dari sheet 12xxxxx (Umum/Tambang) atau 22xxxxx (Properti/Konstruksi)."""
+    candidate_sheets = [s for s in BALANCE_SHEET_SHEETS if s in xls.sheet_names]
+    for sheet in candidate_sheets:
+        df_neraca = pd.read_excel(xls, sheet_name=sheet, header=None)
+        kas_cur, kas_pri = _extract_row_pair(df_neraca, ["Kas dan setara kas"])
+        aset_cur, aset_pri = _extract_row_pair(df_neraca, ["Jumlah aset", "Total aset"])
+        liab_cur, liab_pri = _extract_row_pair(df_neraca, ["Jumlah liabilitas", "Total liabilitas"])
+        ekui_cur, ekui_pri = _extract_row_pair(df_neraca, ["Jumlah ekuitas", "Total ekuitas"])
+
+        raw_metrics = {
+            "Kas_CurrentYear": kas_cur,
+            "Kas_PriorYear": kas_pri,
+            "TotalAset_CurrentYear": aset_cur,
+            "TotalAset_PriorYear": aset_pri,
+            "TotalLiabilitas_CurrentYear": liab_cur,
+            "TotalLiabilitas_PriorYear": liab_pri,
+            "TotalEkuitas_CurrentYear": ekui_cur,
+            "TotalEkuitas_PriorYear": ekui_pri,
+        }
+        if all(raw_metrics[k] is not None for k in METRIC_KEYS):
+            return raw_metrics
+    return None
+
+
 def _extract_profit_loss(
     xls: pd.ExcelFile,
 ) -> tuple[float | None, float | None, float | None, float | None]:
-    """Ekstrak Revenue & Profit (current & prior) dari sheet Laba Rugi (1321000 + fallback)."""
+    """Ekstrak Revenue & Profit (current & prior) dari sheet Laba Rugi (13xxxxx, 13xxxxxm, 23xxxxx)."""
     candidate_sheets = [s for s in PROFIT_LOSS_SHEETS if s in xls.sheet_names]
     for s in xls.sheet_names:
-        if s.startswith("13") and s not in candidate_sheets:
+        if s.startswith(("13", "23")) and s not in candidate_sheets:
             candidate_sheets.append(s)
 
     for sheet in candidate_sheets:
@@ -207,51 +261,31 @@ def _extract_profit_loss(
 def parse_and_normalize_excel(
     content: bytes, kode: str, tahun: int, kuartal: str, url_excel: str
 ) -> dict | None:
-    """Tahap 2 & 3 (in-memory): Ekstrak sheet 1000000, 1210000 & Laba Rugi (1321000) lalu normalisasi."""
+    """Tahap 2 & 3 (in-memory): Ekstrak profil, Neraca & Laba Rugi (Umum/Tambang/Properti) lalu normalisasi."""
     if b"PK" not in content[:4]:
         return None
 
     xls = pd.ExcelFile(io.BytesIO(content), engine="openpyxl")
-    if "1000000" not in xls.sheet_names or "1210000" not in xls.sheet_names:
+    umum_sheet = next((s for s in GENERAL_INFO_SHEETS if s in xls.sheet_names), None)
+    if umum_sheet is None:
         return None
 
-    df_umum = pd.read_excel(xls, sheet_name="1000000", header=None)
-    df_neraca = pd.read_excel(xls, sheet_name="1210000", header=None)
+    raw_metrics = _extract_balance_sheet(xls)
+    if raw_metrics is None:
+        return None
+
+    df_umum = pd.read_excel(xls, sheet_name=umum_sheet, header=None)
+    col0_umum = df_umum[0].astype(str).str.strip()
 
     def get_umum(label: str):
-        row = df_umum[df_umum[0] == label]
+        row = df_umum[col0_umum == label]
         return row.iloc[0, 1] if not row.empty else None
 
-    def get_neraca(labels: list[str]) -> tuple[float | None, float | None]:
-        row = df_neraca[df_neraca[0].isin(labels)]
-        if row.empty:
-            return None, None
-        return _to_float(row.iloc[0, 1]), _to_float(row.iloc[0, 2])
-
     pembulatan_row = df_umum[
-        df_umum[0].astype(str).str.contains("pembulatan|rounding", na=False, case=False)
+        col0_umum.str.contains("pembulatan|rounding", na=False, case=False)
     ]
     pembulatan = pembulatan_row.iloc[0, 1] if not pembulatan_row.empty else None
     pengali = MULTIPLIER.get(str(pembulatan).strip(), 1)
-
-    kas_cur, kas_pri = get_neraca(["Kas dan setara kas"])
-    aset_cur, aset_pri = get_neraca(["Jumlah aset", "Total aset"])
-    liab_cur, liab_pri = get_neraca(["Jumlah liabilitas", "Total liabilitas"])
-    ekui_cur, ekui_pri = get_neraca(["Jumlah ekuitas", "Total ekuitas"])
-
-    raw_metrics = {
-        "Kas_CurrentYear": kas_cur,
-        "Kas_PriorYear": kas_pri,
-        "TotalAset_CurrentYear": aset_cur,
-        "TotalAset_PriorYear": aset_pri,
-        "TotalLiabilitas_CurrentYear": liab_cur,
-        "TotalLiabilitas_PriorYear": liab_pri,
-        "TotalEkuitas_CurrentYear": ekui_cur,
-        "TotalEkuitas_PriorYear": ekui_pri,
-    }
-
-    if any(raw_metrics[k] is None for k in METRIC_KEYS):
-        return None
 
     normalized_metrics = {k: v * pengali for k, v in raw_metrics.items()}
 
