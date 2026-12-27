@@ -7,11 +7,14 @@ from sqlalchemy import (
     Column,
     DateTime,
     Integer,
+    Index,
     Numeric,
     String,
     Text,
     UniqueConstraint,
+    text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 
 from database.models import Base
 
@@ -258,4 +261,70 @@ class BKPMInvestment(Base):
             name="uq_bkpm_investment_natural_key",
         ),
     )
- 
+
+# ============================================================
+# 3. GOVERNMENT LEGISLATIVE METADATA (MK + DPR)
+# ============================================================
+
+class GovernmentLegislativeMetadata(Base):
+    """
+    Katalog metadata regulasi dan legislasi dari Mahkamah Konstitusi
+    (MK) dan Dewan Perwakilan Rakyat (DPR).
+
+    Kolom yang tidak berlaku untuk salah satu sumber dibiarkan NULL.
+    Record asli dan daftar tautan disimpan sebagai JSONB untuk menjaga
+    struktur sumber dan provenance.
+    """
+
+    __tablename__ = "government_legislative_metadata"
+
+    record_id = Column(String(64), primary_key=True)
+    schema_version = Column(String(20), nullable=False, server_default="1.0")
+
+    source = Column(String(100), nullable=False)
+    source_institution = Column(String(150), nullable=True)
+    source_dataset = Column(String(100), nullable=False)
+    dataset_label = Column(String(150), nullable=True)
+
+    document_type = Column(String(100), nullable=True)
+    document_title = Column(Text, nullable=True)
+    about = Column(Text, nullable=True)
+    download_count = Column(Integer, nullable=True)
+
+    bill_title = Column(Text, nullable=True)
+    law_title = Column(Text, nullable=True)
+    proposer_or_preparer = Column(Text, nullable=True)
+    additional_information = Column(Text, nullable=True)
+    source_number = Column(String(50), nullable=True)
+
+    primary_document_url = Column(Text, nullable=True)
+    document_links = Column(
+        JSONB,
+        nullable=False,
+        server_default=text("'[]'::jsonb"),
+    )
+    source_page_url = Column(Text, nullable=True)
+    source_page_number = Column(Integer, nullable=True)
+    source_row_index = Column(Integer, nullable=True)
+
+    scraped_at_utc = Column(DateTime(timezone=True), nullable=True)
+    standardized_at = Column(DateTime(timezone=True), nullable=True)
+    raw_source_record = Column(JSONB, nullable=False)
+
+    created_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=text("now()"),
+    )
+    updated_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=text("now()"),
+    )
+    __table_args__ = (
+        Index(
+            "ix_gov_leg_meta_source_dataset",
+            "source",
+            "source_dataset",
+        ),
+    )
