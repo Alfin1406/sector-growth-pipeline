@@ -1,4 +1,3 @@
-
 from datetime import datetime
 
 from sqlalchemy import (
@@ -18,6 +17,11 @@ from sqlalchemy import (
 from . import Base
 
 
+# Catatan: model di file ini disamakan dengan struktur tabel ASLI di Neon DB
+# (diverifikasi dengan `alembic check`). Jangan menambah kolom di sini tanpa
+# migration, karena autogenerate akan membaca selisihnya sebagai perubahan DB.
+
+
 # ==========================================
 # 1. JOB PORTALS
 # ==========================================
@@ -26,72 +30,48 @@ class ArzaJobPortal(Base):
 
     id = Column(BigInteger, primary_key=True, autoincrement=True)
 
-    source = Column(String(50), nullable=False)
-    source_job_id = Column(String(150))
+    source = Column(String(100), nullable=False)
     record_hash = Column(String(64), nullable=False)
 
     job_title = Column(Text, nullable=False)
     company = Column(Text)
-
-    sector = Column(String(150))
+    sector = Column(Text)
+    # Kategori pekerjaan (ditambahkan lewat migration b3e7c1d94a52)
+    job_category = Column(Text)
     location = Column(Text)
     salary = Column(Text)
 
-    employment_type = Column(String(100))
-    work_mode = Column(String(100))
-    category = Column(String(150))
+    employment_type = Column(Text)
+    work_mode = Column(Text)
 
-    education = Column(Text)
     education_level = Column(Text)
     experience = Column(Text)
-    majors = Column(Text)
     skills = Column(Text)
-    requirements = Column(Text)
-    qualifications = Column(Text)
-    documents = Column(Text)
 
-    description = Column(Text)
     job_description = Column(Text)
-    additional_information = Column(Text)
 
-    test_location = Column(Text)
-    placement_location = Column(Text)
-    selection_stages = Column(Text)
-    duration = Column(Text)
-
-    date_posted = Column(Date)
     published_date = Column(Date)
-    deadline = Column(Date)
     closing_date = Column(Date)
     posting_date = Column(Date)
     announcement_date = Column(Date)
-    application_period = Column(Text)
 
     job_url = Column(Text)
-    application_url = Column(Text)
-
-    status = Column(
-        String(20),
-        nullable=False,
-        default="UNKNOWN",
-        server_default="UNKNOWN",
-    )
 
     scraped_at = Column(DateTime(timezone=True))
-    raw_data = Column(JSON)
-
     created_at = Column(DateTime(timezone=True))
     updated_at = Column(DateTime(timezone=True))
+
+    test_location = Column(Text)
+    majors = Column(Text)
+    documents = Column(Text)
+    duration = Column(Text)
+    qualifications = Column(Text)
 
     __table_args__ = (
         UniqueConstraint(
             "source",
             "record_hash",
             name="uq_arza_job_portals_source_hash",
-        ),
-        CheckConstraint(
-            "status IN ('OPEN', 'CLOSED', 'UNKNOWN')",
-            name="ck_arza_job_portals_status",
         ),
     )
 
@@ -102,72 +82,41 @@ class ArzaJobPortal(Base):
 class ArzaCareerPage(Base):
     __tablename__ = "arza_career_pages"
 
-    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    # TODO: konfirmasi primary key asli lewat information_schema.table_constraints.
+    # Tabel di DB tidak punya kolom `id` / primary key; job_url hanya kunci di sisi
+    # model (ORM wajib punya primary key). nullable=True agar sama dengan DB.
+    job_url = Column(Text, primary_key=True, nullable=True)
 
     source = Column(String(50), nullable=False)
-    source_job_id = Column(String(150))
-    record_hash = Column(String(64), nullable=False)
 
     job_title = Column(Text, nullable=False)
     company = Column(Text)
     sector = Column(String(150))
+    # Kategori pekerjaan (ditambahkan lewat migration Alembic)
+    job_category = Column(Text)
     location = Column(Text)
-    salary = Column(Text)
 
     employment_type = Column(String(100))
-    work_mode = Column(String(100))
     category = Column(String(150))
 
     education = Column(Text)
-    education_level = Column(Text)
     experience = Column(Text)
-    majors = Column(Text)
-    skills = Column(Text)
-    requirements = Column(Text)
-    qualifications = Column(Text)
-    documents = Column(Text)
 
     description = Column(Text)
-    job_description = Column(Text)
-    additional_information = Column(Text)
-
-    test_location = Column(Text)
-    placement_location = Column(Text)
-    selection_stages = Column(Text)
-    duration = Column(Text)
 
     date_posted = Column(Date)
-    published_date = Column(Date)
     deadline = Column(Date)
-    announcement_date = Column(Date)
-    application_period = Column(Text)
-
-    job_url = Column(Text)
-    application_url = Column(Text)
 
     status = Column(
-    String(20),
-    nullable=False,
-    default="UNKNOWN",
-    server_default="UNKNOWN",
+        String(20),
+        nullable=False,
+        default="UNKNOWN",
+        server_default="UNKNOWN",
     )
 
     scraped_at = Column(DateTime(timezone=True))
-    raw_data = Column(JSON)
-
-    created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
-    updated_at = Column(
-        DateTime(timezone=True),
-        default=datetime.utcnow,
-        onupdate=datetime.utcnow,
-    )
 
     __table_args__ = (
-        UniqueConstraint(
-            "source",
-            "record_hash",
-            name="uq_arza_career_pages_source_hash",
-        ),
         CheckConstraint(
             "status IN ('OPEN', 'CLOSED', 'UNKNOWN')",
             name="ck_arza_career_pages_status",
