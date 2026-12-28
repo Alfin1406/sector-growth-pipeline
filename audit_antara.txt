@@ -1,0 +1,2700 @@
+﻿
+
+========== antaranews_scraping.py ==========
+
+import requests
+from bs4 import BeautifulSoup
+import pandas as pd
+from datetime import datetime
+import time
+
+
+# ==========================================
+# 1. URL DASAR
+# ==========================================
+
+base_url = "https://www.antaranews.com/tag/data-center-di-indonesia"
+
+
+# ==========================================
+# 2. HEADER
+# ==========================================
+
+headers = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                  "AppleWebKit/537.36 (KHTML, like Gecko) "
+                  "Chrome/153.0.0.0 Safari/537.36"
+}
+
+
+# ==========================================
+# 3. TEMPAT MENYIMPAN SEMUA DATA
+# ==========================================
+
+data = []
+
+
+# ==========================================
+# 4. LOOP HALAMAN 1 - 8
+# ==========================================
+
+for page in range(1, 9):
+
+    # Halaman 1 tidak memiliki /1
+    if page == 1:
+        url = base_url
+    else:
+        url = f"{base_url}/{page}"
+
+    print(f"\nMengambil halaman {page}:")
+    print(url)
+
+    # Request
+    response = requests.get(
+        url,
+        headers=headers,
+        timeout=30
+    )
+
+    print("Status code:", response.status_code)
+
+    if response.status_code != 200:
+        print("Gagal mengambil halaman.")
+        continue
+
+    # Parsing HTML
+    soup = BeautifulSoup(
+        response.text,
+        "html.parser"
+    )
+
+    # Cari semua artikel
+    articles = soup.select(
+        "div.wrapper__list__article "
+        "div.card__post.card__post-list"
+    )
+
+    print("Artikel ditemukan:", len(articles))
+
+
+    # ======================================
+    # 5. LOOP SETIAP ARTIKEL
+    # ======================================
+
+    for article in articles:
+
+        # -------------------------------
+        # Judul + URL
+        # -------------------------------
+
+        title_tag = article.select_one(
+            ".card__post__title h2 a"
+        )
+
+        if title_tag:
+            title = title_tag.get_text(strip=True)
+            article_url = title_tag.get("href")
+        else:
+            title = None
+            article_url = None
+
+
+        # -------------------------------
+        # Tanggal
+        # -------------------------------
+
+        date_tag = article.select_one(
+            ".card__post__author-info span"
+        )
+
+        if date_tag:
+            published_date = date_tag.get_text(strip=True)
+        else:
+            published_date = None
+
+
+        # -------------------------------
+        # Summary
+        # -------------------------------
+
+        summary_tag = article.select_one("p")
+
+        if summary_tag:
+            summary = summary_tag.get_text(strip=True)
+        else:
+            summary = None
+
+
+        # -------------------------------
+        # Simpan data
+        # -------------------------------
+
+        data.append({
+            "title": title,
+            "published_date": published_date,
+            "summary": summary,
+            "article_url": article_url,
+            "source": "ANTARA",
+            "tag": "Data Center di Indonesia",
+            "scraped_at": datetime.now().strftime(
+                "%Y-%m-%d %H:%M:%S"
+            )
+        })
+
+
+    # ======================================
+    # 6. JEDA ANTAR HALAMAN
+    # ======================================
+
+    time.sleep(2)
+
+
+# ==========================================
+# 7. BUAT DATAFRAME
+# ==========================================
+
+df = pd.DataFrame(data)
+
+
+# ==========================================
+# 8. HAPUS DATA DUPLIKAT
+# ==========================================
+
+df = df.drop_duplicates(
+    subset=["article_url"]
+)
+
+
+# ==========================================
+# 9. TAMPILKAN HASIL
+# ==========================================
+
+print("\n===================================")
+print("SCRAPING SELESAI")
+print("===================================")
+
+print("Total artikel:", len(df))
+
+print("\n5 data pertama:")
+print(df.head())
+
+
+# ==========================================
+# 10. SIMPAN KE CSV
+# ==========================================
+
+filename = "data_center_antaranews_all.csv"
+
+df.to_csv(
+    filename,
+    index=False,
+    encoding="utf-8-sig"
+)
+
+print("\nData berhasil disimpan:")
+print(filename)
+
+
+========== antaranews_article_scraping.py ==========
+
+import requests
+from bs4 import BeautifulSoup
+import pandas as pd
+import time
+
+
+# ==========================================
+# 1. BACA DATA HASIL SCRAPING SEBELUMNYA
+# ==========================================
+
+input_file = "data_center_antaranews_all.csv"
+
+df = pd.read_csv(
+    input_file,
+    encoding="utf-8-sig"
+)
+
+print("Total artikel:", len(df))
+
+
+# ==========================================
+# 2. HEADER
+# ==========================================
+
+headers = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                  "AppleWebKit/537.36 (KHTML, like Gecko) "
+                  "Chrome/153.0.0.0 Safari/537.36"
+}
+
+
+# ==========================================
+# 3. TEMPAT MENYIMPAN DATA
+# ==========================================
+
+contents = []
+image_urls = []
+
+
+# ==========================================
+# 4. LOOP SETIAP ARTIKEL
+# ==========================================
+
+for index, row in df.iterrows():
+
+    url = row["article_url"]
+
+    print(f"\n[{index + 1}/{len(df)}] Mengambil artikel:")
+    print(url)
+
+    try:
+
+        # ==================================
+        # REQUEST HALAMAN ARTIKEL
+        # ==================================
+
+        response = requests.get(
+            url,
+            headers=headers,
+            timeout=30
+        )
+
+        print("Status:", response.status_code)
+
+        if response.status_code != 200:
+            contents.append(None)
+            image_urls.append(None)
+            continue
+
+
+        # ==================================
+        # PARSING HTML
+        # ==================================
+
+        soup = BeautifulSoup(
+            response.text,
+            "html.parser"
+        )
+
+
+        # ==================================
+        # 5. AMBIL CONTENT ARTIKEL
+        # ==================================
+
+        article_content = soup.select_one(
+            "div.wrap__article-detail-content.post-content"
+        )
+
+
+        if article_content:
+
+            paragraphs = article_content.find_all("p")
+
+            content = "\n".join(
+                p.get_text(" ", strip=True)
+                for p in paragraphs
+            )
+
+        else:
+
+            content = None
+
+            print("Content tidak ditemukan.")
+
+
+        # ==================================
+        # 6. AMBIL GAMBAR UTAMA
+        # ==================================
+
+        image_tag = soup.select_one(
+            "div.wrap__article-detail-image img.img-fluid"
+        )
+
+
+        # Kalau selector pertama tidak ditemukan
+        if not image_tag:
+
+            image_tag = soup.select_one(
+                "div.wrap__article-detail-image img"
+            )
+
+
+        # Kalau masih tidak ditemukan,
+        # gunakan og:image
+        if image_tag:
+
+            image_url = image_tag.get("src")
+
+        else:
+
+            og_image = soup.select_one(
+                'meta[property="og:image"]'
+            )
+
+            if og_image:
+
+                image_url = og_image.get("content")
+
+            else:
+
+                image_url = None
+
+
+        print("Content:", "Berhasil" if content else "Gagal")
+        print("Image:", image_url)
+
+
+        # ==================================
+        # 7. SIMPAN HASIL
+        # ==================================
+
+        contents.append(content)
+        image_urls.append(image_url)
+
+
+        # ==================================
+        # 8. JEDA
+        # ==================================
+
+        time.sleep(2)
+
+
+    except Exception as e:
+
+        print("Error:", e)
+
+        contents.append(None)
+        image_urls.append(None)
+
+
+# ==========================================
+# 9. TAMBAHKAN CONTENT DAN IMAGE
+# ==========================================
+
+df["content"] = contents
+
+df["image_url"] = image_urls
+
+
+# ==========================================
+# 10. SIMPAN HASIL
+# ==========================================
+
+output_file = "data_center_antaranews_with_content.csv"
+
+df.to_csv(
+    output_file,
+    index=False,
+    encoding="utf-8-sig"
+)
+
+
+# ==========================================
+# 11. HASIL AKHIR
+# ==========================================
+
+print("\n===================================")
+print("SCRAPING SELESAI")
+print("===================================")
+
+print("Total artikel:", len(df))
+
+print(
+    "Content berhasil:",
+    df["content"].notna().sum()
+)
+
+print(
+    "Image berhasil:",
+    df["image_url"].notna().sum()
+)
+
+print(
+    "Content gagal:",
+    df["content"].isna().sum()
+)
+
+print(
+    "Image gagal:",
+    df["image_url"].isna().sum()
+)
+
+print("\nFile berhasil disimpan:")
+print(output_file)
+
+
+========== clean_filter_antaranews.py ==========
+
+import pandas as pd
+import re
+
+
+# ==================================================
+# 1. BACA DATA HASIL SCRAPING
+# ==================================================
+
+input_file = "data_center_antaranews_with_content.csv"
+
+df = pd.read_csv(
+    input_file,
+    encoding="utf-8-sig"
+)
+
+print("====================================")
+print("DATA AWAL")
+print("====================================")
+print("Jumlah artikel:", len(df))
+
+
+# ==================================================
+# 2. CLEANING TEXT
+# ==================================================
+
+def clean_text(text):
+
+    if pd.isna(text):
+        return ""
+
+    text = str(text)
+
+    # Hapus bagian Baca juga
+    text = re.sub(
+        r'Baca juga:\s*[^\n]+',
+        '',
+        text,
+        flags=re.IGNORECASE
+    )
+
+    # Hapus informasi pewarta
+    text = re.sub(
+        r'Pewarta:\s*[^\n]+',
+        '',
+        text,
+        flags=re.IGNORECASE
+    )
+
+    # Hapus copyright
+    text = re.sub(
+        r'Copyright\s*Â©?.*',
+        '',
+        text,
+        flags=re.IGNORECASE
+    )
+
+    # Hapus peringatan crawling/scraping
+    text = re.sub(
+        r'Dilarang keras.*',
+        '',
+        text,
+        flags=re.IGNORECASE
+    )
+
+    # Rapikan spasi
+    text = re.sub(
+        r'\s+',
+        ' ',
+        text
+    )
+
+    return text.strip()
+
+
+df["content_clean"] = df["content"].apply(clean_text)
+
+
+# ==================================================
+# 3. GABUNGKAN TEKS UNTUK ANALISIS
+# ==================================================
+
+df["text_analysis"] = (
+    df["title"].fillna("") + " " +
+    df["summary"].fillna("") + " " +
+    df["content_clean"].fillna("")
+).str.lower()
+
+
+# ==================================================
+# 4. KEYWORD UNTUK TOPIK
+# ==================================================
+
+topic_keywords = {
+
+    "Investment": [
+        "investasi",
+        "investor",
+        "pendanaan",
+        "modal",
+        "dana",
+        "invest",
+        "proyek"
+    ],
+
+    "Infrastructure": [
+        "data center",
+        "data centre",
+        "pusat data",
+        "infrastruktur",
+        "kapasitas",
+        "fasilitas",
+        "server"
+    ],
+
+    "Energy": [
+        "listrik",
+        "energi",
+        "geothermal",
+        "panas bumi",
+        "energi terbarukan",
+        "energi baru terbarukan",
+        "green data center",
+        "pendingin",
+        "cooling"
+    ],
+
+    "Cloud": [
+        "cloud",
+        "cloud computing",
+        "cloud infrastructure",
+        "cloud region",
+        "hyperscaler"
+    ],
+
+    "Market": [
+        "pasar",
+        "pertumbuhan",
+        "permintaan",
+        "peluang",
+        "bisnis",
+        "regional"
+    ],
+
+    "Government & Regulation": [
+        "pemerintah",
+        "kementerian",
+        "regulasi",
+        "kebijakan",
+        "aturan",
+        "bkpm"
+    ]
+}
+
+
+# ==================================================
+# 5. TENTUKAN TOPIK
+# ==================================================
+
+def detect_topic(text):
+
+    scores = {}
+
+    for topic, keywords in topic_keywords.items():
+
+        score = 0
+
+        for keyword in keywords:
+
+            if keyword in text:
+                score += 1
+
+        scores[topic] = score
+
+
+    # Jika tidak ada keyword
+    if max(scores.values()) == 0:
+        return "Other"
+
+
+    # Ambil topic dengan skor tertinggi
+    return max(
+        scores,
+        key=scores.get
+    )
+
+
+df["topic"] = df["text_analysis"].apply(
+    detect_topic
+)
+
+
+# ==================================================
+# 6. CEK RELEVANSI
+# ==================================================
+
+relevant_keywords = [
+
+    "data center",
+    "data centre",
+    "pusat data",
+
+    "cloud computing",
+    "cloud infrastructure",
+
+    "hyperscaler",
+
+    "green data center",
+
+    "infrastruktur data center",
+
+    "investasi data center",
+
+    "pembangunan data center",
+
+    "kapasitas data center",
+
+    "fasilitas data center"
+]
+
+
+def check_relevance(text):
+
+    score = 0
+
+    for keyword in relevant_keywords:
+
+        if keyword in text:
+            score += 1
+
+
+    return score
+
+
+df["relevance_score"] = df["text_analysis"].apply(
+    check_relevance
+)
+
+
+# ==================================================
+# 7. TENTUKAN RELEVANT / REVIEW
+# ==================================================
+
+def relevance_status(score):
+
+    if score >= 2:
+        return "Relevant"
+
+    elif score == 1:
+        return "Review"
+
+    else:
+        return "Not Relevant"
+
+
+df["relevance"] = df["relevance_score"].apply(
+    relevance_status
+)
+
+
+# ==================================================
+# 8. SECTOR
+# ==================================================
+
+df["sector"] = "Data Center & Cloud"
+
+
+# ==================================================
+# 9. HAPUS DUPLIKAT
+# ==================================================
+
+df = df.drop_duplicates(
+    subset=["article_url"]
+)
+
+
+# ==================================================
+# 10. PILIH KOLOM FINAL
+# ==================================================
+
+final_columns = [
+
+    "title",
+    "published_date",
+    "summary",
+    "article_url",
+    "image_url",
+
+    "source",
+    "tag",
+
+    "sector",
+    "topic",
+
+    "relevance",
+    "relevance_score",
+
+    "content_clean",
+
+    "scraped_at"
+]
+
+
+df_final = df[final_columns]
+
+
+# ==================================================
+# 11. SIMPAN DATA CURATED
+# ==================================================
+
+output_file = "data_center_antaranews_curated.csv"
+
+df_final.to_csv(
+    output_file,
+    index=False,
+    encoding="utf-8-sig"
+)
+
+
+# ==================================================
+# 12. TAMPILKAN HASIL
+# ==================================================
+
+print("\n====================================")
+print("FILTER SELESAI")
+print("====================================")
+
+print("Total artikel:", len(df_final))
+
+print("\nStatus relevansi:")
+
+print(
+    df_final["relevance"].value_counts()
+)
+
+print("\nTopik:")
+
+print(
+    df_final["topic"].value_counts()
+)
+
+print("\nFile:")
+print(output_file)
+
+
+========== filter_current_antaranews.py ==========
+
+import pandas as pd
+from datetime import datetime
+from dateutil.relativedelta import relativedelta
+
+
+# ==========================================================
+# 1. FILE INPUT
+# ==========================================================
+
+input_file = "data_center_antaranews_curated.csv"
+
+
+# ==========================================================
+# 2. BACA DATA
+# ==========================================================
+
+df = pd.read_csv(
+    input_file,
+    encoding="utf-8-sig"
+)
+
+print("====================================")
+print("FILTER DATA ANTARA")
+print("====================================")
+
+print("Total data awal:", len(df))
+
+
+# ==========================================================
+# 3. KONVERSI TANGGAL INDONESIA
+# ==========================================================
+
+month_mapping = {
+    "Januari": "January",
+    "Februari": "February",
+    "Maret": "March",
+    "April": "April",
+    "Mei": "May",
+    "Juni": "June",
+    "Juli": "July",
+    "Agustus": "August",
+    "September": "September",
+    "Oktober": "October",
+    "November": "November",
+    "Desember": "December"
+}
+
+
+def convert_indonesian_date(date):
+
+    # Jika data kosong
+    if pd.isna(date):
+        return pd.NaT
+
+    date = str(date).strip()
+
+    # Ubah nama bulan Indonesia menjadi Inggris
+    for indo, english in month_mapping.items():
+        date = date.replace(indo, english)
+
+    # Konversi menjadi format tanggal
+    return pd.to_datetime(
+        date,
+        errors="coerce"
+    )
+
+
+df["published_date"] = df["published_date"].apply(
+    convert_indonesian_date
+)
+
+
+# ==========================================================
+# 4. CEK TANGGAL YANG GAGAL DIKONVERSI
+# ==========================================================
+
+invalid_date = df["published_date"].isna().sum()
+
+print("\nTanggal gagal dibaca:", invalid_date)
+
+if invalid_date > 0:
+
+    print("\nData dengan tanggal tidak terbaca:")
+
+    print(
+        df.loc[
+            df["published_date"].isna(),
+            ["title", "published_date"]
+        ].to_string(index=False)
+    )
+
+
+# ==========================================================
+# 5. TENTUKAN PERIODE 12 BULAN
+# ==========================================================
+
+today = datetime.now()
+
+start_date = today - relativedelta(months=12)
+
+print("\n====================================")
+print("PERIODE DATA")
+print("====================================")
+
+print(
+    "Mulai :",
+    start_date.strftime("%Y-%m-%d")
+)
+
+print(
+    "Sampai:",
+    today.strftime("%Y-%m-%d")
+)
+
+
+# ==========================================================
+# 6. FILTER BERITA 12 BULAN TERAKHIR
+# ==========================================================
+
+current_df = df[
+    (df["published_date"] >= start_date) &
+    (df["published_date"] <= today)
+].copy()
+
+
+# ==========================================================
+# 7. FILTER STATUS RELEVANSI
+# ==========================================================
+
+current_relevant = current_df[
+    current_df["relevance"].isin([
+        "Relevant",
+        "Review"
+    ])
+].copy()
+
+
+# ==========================================================
+# 8. AMBIL DATA REVIEW
+# ==========================================================
+
+review_df = current_df[
+    current_df["relevance"] == "Review"
+].copy()
+
+
+# ==========================================================
+# 9. URUTKAN DATA BERDASARKAN TANGGAL
+# ==========================================================
+
+current_relevant = current_relevant.sort_values(
+    by="published_date",
+    ascending=False
+)
+
+review_df = review_df.sort_values(
+    by="published_date",
+    ascending=False
+)
+
+
+# ==========================================================
+# 10. SIMPAN DATA CURRENT
+# ==========================================================
+
+current_file = "data_center_antaranews_current.csv"
+
+current_relevant.to_csv(
+    current_file,
+    index=False,
+    encoding="utf-8-sig"
+)
+
+
+# ==========================================================
+# 11. SIMPAN DATA REVIEW
+# ==========================================================
+
+review_file = "data_center_antaranews_review.csv"
+
+review_df.to_csv(
+    review_file,
+    index=False,
+    encoding="utf-8-sig"
+)
+
+
+# ==========================================================
+# 12. HASIL FILTER
+# ==========================================================
+
+print("\n====================================")
+print("HASIL FILTER")
+print("====================================")
+
+print(
+    "Total artikel awal        :",
+    len(df)
+)
+
+print(
+    "Artikel 12 bulan terakhir :",
+    len(current_df)
+)
+
+print(
+    "Current Relevant + Review :",
+    len(current_relevant)
+)
+
+print(
+    "Artikel Review            :",
+    len(review_df)
+)
+
+
+# ==========================================================
+# 13. DISTRIBUSI TOPIK
+# ==========================================================
+
+print("\n====================================")
+print("DISTRIBUSI TOPIC CURRENT")
+print("====================================")
+
+print(
+    current_relevant["topic"].value_counts()
+)
+
+
+# ==========================================================
+# 14. DISTRIBUSI RELEVANSI
+# ==========================================================
+
+print("\n====================================")
+print("DISTRIBUSI RELEVANCE CURRENT")
+print("====================================")
+
+print(
+    current_relevant["relevance"].value_counts()
+)
+
+
+# ==========================================================
+# 15. INFORMASI DATA REVIEW
+# ==========================================================
+
+print("\n====================================")
+print("DATA REVIEW")
+print("====================================")
+
+if len(review_df) > 0:
+
+    print(
+        review_df[
+            [
+                "title",
+                "published_date",
+                "topic",
+                "relevance_score"
+            ]
+        ].to_string(index=False)
+    )
+
+else:
+
+    print("Tidak ada artikel yang perlu direview.")
+
+
+# ==========================================================
+# 16. FILE OUTPUT
+# ==========================================================
+
+print("\n====================================")
+print("FILE BERHASIL DIBUAT")
+print("====================================")
+
+print("1.", current_file)
+print("2.", review_file)
+
+print("\n====================================")
+print("PROSES SELESAI")
+print("====================================")
+
+
+========== extract_business_insight.py ==========
+
+import pandas as pd
+import re
+
+
+INPUT_FILE = "data_center_antaranews_current.csv"
+OUTPUT_FILE = "data_center_antaranews_business_insight.csv"
+
+
+# =========================================================
+# HELPER
+# =========================================================
+
+def clean_text(text):
+    if pd.isna(text):
+        return ""
+    return str(text)
+
+
+def unique_join(items):
+    result = []
+
+    for item in items:
+        item = item.strip()
+
+        if item and item not in result:
+            result.append(item)
+
+    return "; ".join(result)
+
+
+def get_context(text, position, window=220):
+    start = max(0, position - window)
+    end = min(len(text), position + window)
+
+    return text[start:end]
+
+
+# =========================================================
+# TECHNOLOGY
+# =========================================================
+
+def extract_technology(text):
+
+    text_lower = text.lower()
+
+    technologies = []
+
+    technology_keywords = {
+        "Geothermal": [
+            "geothermal",
+            "panas bumi"
+        ],
+
+        "Renewable Energy": [
+            "renewable energy",
+            "energi terbarukan",
+            "energi baru terbarukan",
+            "ebt",
+            "green energy"
+        ],
+
+        "Cloud": [
+            "cloud computing",
+            "cloud"
+        ],
+
+        "AI Data Center": [
+            "ai data center",
+            "pusat data berbasis ai",
+            "data center berbasis ai",
+            "artificial intelligence",
+            "kecerdasan buatan"
+        ],
+
+        "Liquid Cooling": [
+            "liquid cooling",
+            "pendingin cair",
+            "direct to chip"
+        ],
+
+        "5G": [
+            "5g"
+        ],
+
+        "Fiber Optic": [
+            "fiber optik",
+            "serat optik"
+        ],
+
+        "Cybersecurity": [
+            "cybersecurity",
+            "keamanan siber"
+        ]
+    }
+
+    # Hanya masukkan teknologi jika benar-benar
+    # berkaitan dengan konteks digital/data center/AI
+    digital_context = [
+        "data center",
+        "pusat data",
+        "digital",
+        "komputasi",
+        "ai",
+        "kecerdasan buatan",
+        "cloud",
+        "5g"
+    ]
+
+    has_digital_context = any(
+        keyword in text_lower
+        for keyword in digital_context
+    )
+
+    if not has_digital_context:
+        return ""
+
+    for technology, keywords in technology_keywords.items():
+
+        for keyword in keywords:
+
+            if keyword in text_lower:
+                technologies.append(technology)
+                break
+
+    return unique_join(technologies)
+
+
+# =========================================================
+# INVESTMENT
+# =========================================================
+
+def extract_investment(text):
+
+    text_lower = text.lower()
+
+    # Contoh:
+    # US$15-20 miliar
+    # US$23,3 miliar
+    # Rp2,3 triliun
+    # Rp498,79 triliun
+    money_pattern = r"""
+        (?:
+            us\$|usd|\$
+        )
+        \s*
+        [\d.,]+
+        (?:
+            \s*-\s*[\d.,]+
+        )?
+        \s*
+        (?:
+            miliar|juta|triliun|
+            billion|million|trillion
+        )
+        |
+        (?:
+            rp|idr
+        )
+        \s*
+        [\d.,]+
+        (?:
+            \s*-\s*[\d.,]+
+        )?
+        \s*
+        (?:
+            miliar|juta|triliun
+        )
+    """
+
+    matches = list(
+        re.finditer(
+            money_pattern,
+            text_lower,
+            flags=re.IGNORECASE | re.VERBOSE
+        )
+    )
+
+    investment_values = []
+    investment_types = []
+    investment_contexts = []
+
+    # Kata yang harus dekat dengan angka
+    investment_keywords = [
+        "investasi",
+        "investor",
+        "investment",
+        "pendanaan",
+        "funding",
+        "financing",
+        "nilai proyek",
+        "nilai investasi",
+        "investment pipeline",
+        "pipeline investasi"
+    ]
+
+    data_center_keywords = [
+        "data center",
+        "pusat data",
+        "data centre"
+    ]
+
+    market_keywords = [
+        "pasar",
+        "market",
+        "ukuran pasar",
+        "market size",
+        "nilai pasar"
+    ]
+
+    for match in matches:
+
+        value = match.group(0).strip()
+        position = match.start()
+
+        context = get_context(
+            text_lower,
+            position,
+            window=250
+        )
+
+        # Harus ada konteks data center
+        has_data_center = any(
+            keyword in context
+            for keyword in data_center_keywords
+        )
+
+        # Harus ada konteks investasi
+        has_investment = any(
+            keyword in context
+            for keyword in investment_keywords
+        )
+
+        has_market = any(
+            keyword in context
+            for keyword in market_keywords
+        )
+
+        # Kalau angka tidak berhubungan dengan data center,
+        # jangan dimasukkan
+        if not has_data_center:
+            continue
+
+        if not has_investment and not has_market:
+            continue
+
+        # Tentukan jenis nilai
+        if has_market:
+            investment_type = "Market Value"
+
+        elif (
+            "pipeline" in context
+            or "on the pipeline" in context
+        ):
+            investment_type = "Investment Pipeline"
+
+        elif (
+            "pendanaan" in context
+            or "funding" in context
+            or "financing" in context
+        ):
+            investment_type = "Funding"
+
+        else:
+            investment_type = "Project Investment"
+
+        # Ambil konteks
+        context_clean = re.sub(
+            r"\s+",
+            " ",
+            text[
+                max(0, position - 150):
+                min(len(text), position + 200)
+            ]
+        ).strip()
+
+        investment_values.append(value)
+        investment_types.append(investment_type)
+        investment_contexts.append(context_clean)
+
+    return (
+        unique_join(investment_values),
+        unique_join(investment_types),
+        unique_join(investment_contexts)
+    )
+
+
+# =========================================================
+# CAPACITY
+# =========================================================
+
+def extract_capacity(text):
+
+    text_lower = text.lower()
+
+    capacity_pattern = r"""
+        \b
+        \d+(?:[.,]\d+)?
+        (?:
+            \s*-\s*
+            \d+(?:[.,]\d+)?
+        )?
+        \s*
+        (?:
+            mw|
+            megawatt|
+            megawatts|
+            gw|
+            gigawatt|
+            gigawatts|
+            mva|
+            kva
+        )
+        \b
+    """
+
+    matches = list(
+        re.finditer(
+            capacity_pattern,
+            text_lower,
+            flags=re.IGNORECASE | re.VERBOSE
+        )
+    )
+
+    capacity_values = []
+    capacity_types = []
+    capacity_contexts = []
+
+    capacity_keywords = [
+        "data center",
+        "pusat data",
+        "kapasitas data center",
+        "kapasitas pusat data",
+        "proyek data center",
+        "pembangunan data center",
+        "listrik untuk data center"
+    ]
+
+    for match in matches:
+
+        value = match.group(0).strip()
+        position = match.start()
+
+        context = get_context(
+            text_lower,
+            position,
+            window=250
+        )
+
+        # Harus ada hubungan dengan data center
+        has_data_center = any(
+            keyword in context
+            for keyword in capacity_keywords
+        )
+
+        if not has_data_center:
+            continue
+
+        # -----------------------------------------
+        # Tentukan tipe kapasitas
+        # -----------------------------------------
+
+        if any(
+            keyword in context
+            for keyword in [
+                "tambahan",
+                "additional",
+                "akan dibangun",
+                "rencana",
+                "rencananya",
+                "pipeline",
+                "minat investor",
+                "investor berminat"
+            ]
+        ):
+            capacity_type = "Planned / Additional"
+
+        elif any(
+            keyword in context
+            for keyword in [
+                "telah beroperasi",
+                "sudah beroperasi",
+                "operasional",
+                "existing",
+                "terpasang"
+            ]
+        ):
+            capacity_type = "Existing"
+
+        elif any(
+            keyword in context
+            for keyword in [
+                "pasok listrik",
+                "suplai listrik",
+                "menyuplai listrik",
+                "supply listrik",
+                "daya listrik"
+            ]
+        ):
+            capacity_type = "Power Supply"
+
+        else:
+            capacity_type = "Capacity"
+
+        context_clean = re.sub(
+            r"\s+",
+            " ",
+            text[
+                max(0, position - 150):
+                min(len(text), position + 200)
+            ]
+        ).strip()
+
+        capacity_values.append(value)
+        capacity_types.append(capacity_type)
+        capacity_contexts.append(context_clean)
+
+    return (
+        unique_join(capacity_values),
+        unique_join(capacity_types),
+        unique_join(capacity_contexts)
+    )
+
+
+# =========================================================
+# COMPANY
+# =========================================================
+
+def extract_company(text):
+
+    text_lower = text.lower()
+
+    company_keywords = {
+        "PLN": [
+            "pt pln",
+            "pln (persero)",
+            "pln"
+        ],
+
+        "Pertamina Geothermal Energy": [
+            "pertamina geothermal energy",
+            "pge"
+        ],
+
+        "Danantara": [
+            "danantara"
+        ],
+
+        "JLL": [
+            "jll",
+            "jones lang lasalle"
+        ],
+
+        "Telkom": [
+            "telkom"
+        ],
+
+        "Nvidia": [
+            "nvidia"
+        ],
+
+        "Schneider Electric": [
+            "schneider electric"
+        ],
+
+        "DAMAC Digital": [
+            "damac digital"
+        ],
+
+        "Arm": [
+            "arm ltd",
+            "arm"
+        ]
+    }
+
+    companies = []
+
+    for company, keywords in company_keywords.items():
+
+        for keyword in keywords:
+
+            if keyword in text_lower:
+                companies.append(company)
+                break
+
+    return unique_join(companies)
+
+
+# =========================================================
+# ORGANIZATION
+# =========================================================
+
+def extract_organization(text):
+
+    text_lower = text.lower()
+
+    organization_keywords = {
+        "Kementerian ESDM": [
+            "kementerian energi dan sumber daya mineral",
+            "esdm"
+        ],
+
+        "Kementerian Investasi / BKPM": [
+            "kementerian investasi",
+            "bkpm",
+            "badan koordinasi penanaman modal"
+        ],
+
+        "Kementerian Komunikasi dan Digital": [
+            "kementerian komunikasi dan digital",
+            "komdigi"
+        ],
+
+        "Kementerian Koordinator Bidang Perekonomian": [
+            "kementerian koordinator bidang perekonomian",
+            "menko perekonomian"
+        ],
+
+        "IDPRO": [
+            "idpro",
+            "indonesia data center provider organization"
+        ]
+    }
+
+    organizations = []
+
+    for organization, keywords in organization_keywords.items():
+
+        for keyword in keywords:
+
+            if keyword in text_lower:
+                organizations.append(organization)
+                break
+
+    return unique_join(organizations)
+
+
+# =========================================================
+# PROJECT LOCATION
+# =========================================================
+
+def extract_project_location(text):
+
+    text_lower = text.lower()
+
+    # Lokasi yang relevan untuk proyek/infrastruktur data center.
+    # Indonesia tidak dimasukkan karena terlalu umum.
+    locations = {
+        "Jakarta": [
+            "jakarta"
+        ],
+
+        "Batam": [
+            "batam",
+            "nongsa"
+        ],
+
+        "Karawang": [
+            "karawang"
+        ],
+
+        "Cikarang": [
+            "cikarang"
+        ],
+
+        "Bekasi": [
+            "bekasi"
+        ],
+
+        "Jawa Barat": [
+            "jawa barat",
+            "bandung"
+        ],
+
+        "Kepulauan Riau": [
+            "kepulauan riau"
+        ],
+
+        "Surabaya": [
+            "surabaya"
+        ]
+    }
+
+    # Frasa yang secara eksplisit menghubungkan lokasi
+    # dengan data center/proyek/site.
+    explicit_location_patterns = [
+        r"(?:data center|data centre|pusat data)\s+(?:yang\s+)?(?:berlokasi|berada|dibangun|akan dibangun|dikembangkan|didirikan)\s+(?:di|pada)\s+{location}",
+        r"(?:data center|data centre|pusat data)\s+(?:di|pada)\s+{location}",
+        r"(?:lokasi|site)\s+(?:data center|data centre|pusat data)\s+(?:berada\s+)?(?:di|pada)?\s*{location}",
+        r"(?:berlokasi|berada|dibangun|akan dibangun|dikembangkan|didirikan)\s+(?:di|pada)\s+{location}\s+(?:dan\s+)?(?:data center|data centre|pusat data)",
+        r"(?:membangun|mengembangkan|mendirikan)\s+(?:data center|data centre|pusat data)\s+(?:di|pada)\s+{location}",
+        r"(?:proyek|pembangunan|kawasan)\s+(?:data center|data centre|pusat data)\s+(?:di|pada)\s+{location}",
+    ]
+
+    # Nama kawasan/site yang sangat spesifik.
+    # Ini boleh menjadi indikator lokasi meskipun frasa
+    # "data center di ..." tidak digunakan persis.
+    site_contexts = {
+        "Batam": [
+            "kabil industrial estate",
+            "nongsa digital park",
+            "nongsa"
+        ],
+        "Karawang": [
+            "suryacipta",
+            "karawang"
+        ],
+        "Cikarang": [
+            "cikarang"
+        ],
+        "Jawa Barat": [
+            "suryacipta",
+            "jawa barat"
+        ],
+        "Kepulauan Riau": [
+            "kabil industrial estate",
+            "nongsa digital park"
+        ]
+    }
+
+    project_locations = []
+
+    # ---------------------------------------------------------
+    # 1. Cek pola eksplisit per lokasi
+    # ---------------------------------------------------------
+    for location, keywords in locations.items():
+
+        found = False
+
+        for keyword in keywords:
+
+            escaped_location = re.escape(keyword)
+
+            for pattern_template in explicit_location_patterns:
+
+                pattern = pattern_template.format(
+                    location=escaped_location
+                )
+
+                if re.search(pattern, text_lower):
+                    project_locations.append(location)
+                    found = True
+                    break
+
+            if found:
+                break
+
+    # ---------------------------------------------------------
+    # 2. Cek site/kawasan yang sangat spesifik
+    # ---------------------------------------------------------
+    for location, site_keywords in site_contexts.items():
+
+        found = False
+
+        for site_keyword in site_keywords:
+
+            if site_keyword not in text_lower:
+                continue
+
+            # Ambil konteks sekitar nama site untuk memastikan
+            # pembahasannya memang terkait data center/pusat data.
+            for match in re.finditer(
+                re.escape(site_keyword),
+                text_lower
+            ):
+
+                context = get_context(
+                    text_lower,
+                    match.start(),
+                    window=250
+                )
+
+                has_data_center_context = any(
+                    keyword in context
+                    for keyword in [
+                        "data center",
+                        "data centre",
+                        "pusat data"
+                    ]
+                )
+
+                if has_data_center_context:
+                    project_locations.append(location)
+                    found = True
+                    break
+
+            if found:
+                break
+
+    return unique_join(project_locations)
+
+
+# =========================================================
+# INSIGHT TYPE
+# =========================================================
+
+def determine_insight_type(row):
+
+    insight_types = []
+
+    if row["investment_value"]:
+        insight_types.append("Investment")
+
+    if row["capacity"]:
+        insight_types.append("Capacity")
+
+    if row["technology"]:
+        insight_types.append("Technology")
+
+    if row["company"]:
+        insight_types.append("Company")
+
+    if row["project_location"]:
+        insight_types.append("Location")
+
+    return unique_join(insight_types)
+
+
+# =========================================================
+# MAIN
+# =========================================================
+
+print("====================================")
+print("BUSINESS INSIGHT EXTRACTION")
+print("====================================")
+
+df = pd.read_csv(
+    INPUT_FILE,
+    encoding="utf-8-sig"
+)
+
+print(f"Total artikel: {len(df)}")
+
+
+# Gabungkan teks
+df["text_analysis"] = (
+    df["title"].fillna("").astype(str)
+    + " "
+    + df["summary"].fillna("").astype(str)
+    + " "
+    + df["content_clean"].fillna("").astype(str)
+)
+
+
+# =========================================================
+# RELEVANCE CHECK
+# =========================================================
+
+data_center_keywords = [
+    "data center",
+    "data centre",
+    "pusat data"
+]
+
+# Keyword yang menunjukkan bahwa artikel memang membahas
+# data center sebagai topik utama
+strong_topic_keywords = [
+    "data center",
+    "data centre",
+    "pusat data",
+    "data center indonesia",
+    "pusat data indonesia",
+    "infrastruktur data center",
+    "infrastruktur pusat data"
+]
+
+
+def contains_data_center(text):
+    text_lower = str(text).lower()
+
+    return any(
+        keyword in text_lower
+        for keyword in data_center_keywords
+    )
+
+
+def calculate_relevance(row):
+
+    title = str(row.get("title", "")).lower()
+    summary = str(row.get("summary", "")).lower()
+    content = str(row.get("content_clean", "")).lower()
+
+    score = 0
+
+    # -----------------------------------------------------
+    # 1. JUDUL
+    # -----------------------------------------------------
+    # Jika data center menjadi topik di judul,
+    # berikan bobot paling besar.
+    if any(keyword in title for keyword in strong_topic_keywords):
+        score += 5
+
+    # -----------------------------------------------------
+    # 2. SUMMARY
+    # -----------------------------------------------------
+    if any(keyword in summary for keyword in data_center_keywords):
+        score += 2
+
+    # -----------------------------------------------------
+    # 3. CONTENT
+    # -----------------------------------------------------
+    # Hitung berapa kali istilah data center muncul
+    content_count = sum(
+        content.count(keyword)
+        for keyword in data_center_keywords
+    )
+
+    if content_count >= 3:
+        score += 3
+    elif content_count >= 1:
+        score += 1
+
+    # -----------------------------------------------------
+    # 4. TOPIC
+    # -----------------------------------------------------
+    topic = str(row.get("topic", "")).lower()
+
+    if topic in [
+        "infrastructure",
+        "investment",
+        "energy",
+        "cloud",
+        "market",
+        "government & regulation"
+    ]:
+        score += 1
+
+    # -----------------------------------------------------
+    # HAS DATA CENTER CONTEXT
+    # -----------------------------------------------------
+    has_context = (
+        contains_data_center(title)
+        or contains_data_center(summary)
+        or contains_data_center(content)
+    )
+
+    # -----------------------------------------------------
+    # CLASSIFICATION
+    # -----------------------------------------------------
+    if not has_context:
+        return "Not Relevant", score
+
+    if score >= 5:
+        return "Relevant", score
+
+    elif score >= 2:
+        return "Review", score
+
+    else:
+        return "Not Relevant", score
+
+
+# =========================================================
+# APPLY RELEVANCE CHECK
+# =========================================================
+
+before_relevance_filter = len(df)
+
+df[["relevance_check", "relevance_check_score"]] = df.apply(
+    lambda row: calculate_relevance(row),
+    axis=1,
+    result_type="expand"
+)
+
+print("\n====================================")
+print("RELEVANCE CHECK")
+print("====================================")
+
+print(
+    df["relevance_check"]
+    .value_counts()
+)
+
+print("\n====================================")
+print("ARTIKEL REVIEW")
+print("====================================")
+
+print(
+    df[df["relevance_check"] == "Review"][
+        ["title", "relevance_check_score"]
+    ].to_string(index=False)
+)
+
+# Hanya lanjutkan artikel Relevant dan Review.
+df = df[
+    df["relevance_check"].isin([
+        "Relevant",
+        "Review"
+    ])
+].copy()
+
+print(
+    f"\nArtikel setelah relevance check : {len(df)} "
+    f"(dari {before_relevance_filter})"
+)
+# =========================================================
+# REVIEW FILTER
+# =========================================================
+
+exclude_title_keywords = [
+    "jampidsus mundur",
+    "dampak fta"
+]
+
+def is_excluded_review(title):
+    title_lower = str(title).lower()
+
+    return any(
+        keyword in title_lower
+        for keyword in exclude_title_keywords
+    )
+
+before_review_filter = len(df)
+
+df = df[
+    ~(
+        (df["relevance_check"] == "Review") &
+        (df["title"].apply(is_excluded_review))
+    )
+].copy()
+
+print(
+    f"Artikel setelah review filter : {len(df)} "
+    f"(dari {before_review_filter})"
+)
+
+
+# =========================================================
+# HAPUS KOLOM SEMENTARA
+# =========================================================
+
+df.drop(
+    columns=[
+        "relevance_check",
+        "relevance_check_score"
+    ],
+    inplace=True,
+    errors="ignore"
+)
+
+
+# =========================================================
+# TECHNOLOGY
+# =========================================================
+
+df["technology"] = df["text_analysis"].apply(
+    extract_technology
+)
+
+
+# =========================================================
+# INVESTMENT
+# =========================================================
+
+investment_result = df["text_analysis"].apply(
+    extract_investment
+)
+
+df["investment_value"] = investment_result.apply(
+    lambda x: x[0]
+)
+
+df["investment_type"] = investment_result.apply(
+    lambda x: x[1]
+)
+
+df["investment_context"] = investment_result.apply(
+    lambda x: x[2]
+)
+
+
+# =========================================================
+# CAPACITY
+# =========================================================
+
+capacity_result = df["text_analysis"].apply(
+    extract_capacity
+)
+
+df["capacity"] = capacity_result.apply(
+    lambda x: x[0]
+)
+
+df["capacity_type"] = capacity_result.apply(
+    lambda x: x[1]
+)
+
+df["capacity_context"] = capacity_result.apply(
+    lambda x: x[2]
+)
+
+
+# =========================================================
+# COMPANY
+# =========================================================
+
+df["company"] = df["text_analysis"].apply(
+    extract_company
+)
+
+
+# =========================================================
+# ORGANIZATION
+# =========================================================
+
+df["organization"] = df["text_analysis"].apply(
+    extract_organization
+)
+
+
+# =========================================================
+# PROJECT LOCATION
+# =========================================================
+
+df["project_location"] = df["text_analysis"].apply(
+    extract_project_location
+)
+
+
+# =========================================================
+# SECTOR
+# =========================================================
+
+df["sector"] = "Data Center & Cloud"
+
+
+# =========================================================
+# INSIGHT TYPE
+# =========================================================
+
+df["insight_type"] = df.apply(
+    determine_insight_type,
+    axis=1
+)
+
+
+# =========================================================
+# HAPUS KOLOM LOCATION LAMA
+# =========================================================
+
+if "location" in df.columns:
+    df.drop(columns=["location"], inplace=True)
+
+
+# =========================================================
+# URUTKAN KOLOM
+# =========================================================
+
+preferred_columns = [
+    "title",
+    "published_date",
+    "summary",
+    "article_url",
+    "image_url",
+    "source",
+    "tag",
+    "sector",
+    "topic",
+    "relevance",
+    "relevance_score",
+
+    "technology",
+
+    "investment_value",
+    "investment_type",
+    "investment_context",
+
+    "capacity",
+    "capacity_type",
+    "capacity_context",
+
+    "company",
+    "organization",
+    "project_location",
+
+    "insight_type",
+
+    "content_clean",
+    "scraped_at",
+    "text_analysis"
+]
+
+existing_columns = [
+    col
+    for col in preferred_columns
+    if col in df.columns
+]
+
+df = df[existing_columns]
+
+
+# =========================================================
+# SIMPAN
+# =========================================================
+
+df.to_csv(
+    OUTPUT_FILE,
+    index=False,
+    encoding="utf-8-sig"
+)
+
+
+# =========================================================
+# SUMMARY
+# =========================================================
+
+print()
+print("====================================")
+print("EXTRACTION SELESAI")
+print("====================================")
+
+print(f"Total artikel        : {len(df)}")
+
+print(
+    "Technology           :",
+    (df["technology"] != "").sum()
+)
+
+print(
+    "Investment           :",
+    (df["investment_value"] != "").sum()
+)
+
+print(
+    "Capacity             :",
+    (df["capacity"] != "").sum()
+)
+
+print(
+    "Company              :",
+    (df["company"] != "").sum()
+)
+
+print(
+    "Organization         :",
+    (df["organization"] != "").sum()
+)
+
+print(
+    "Project Location     :",
+    (df["project_location"] != "").sum()
+)
+
+print()
+print("====================================")
+print("DISTRIBUSI INVESTMENT TYPE")
+print("====================================")
+
+print(
+    df["investment_type"]
+    .replace("", "Tidak ada")
+    .value_counts()
+)
+
+print()
+print("====================================")
+print("DISTRIBUSI CAPACITY TYPE")
+print("====================================")
+
+print(
+    df["capacity_type"]
+    .replace("", "Tidak ada")
+    .value_counts()
+)
+
+print()
+print("File:")
+print(OUTPUT_FILE)
+
+
+========== classify_subtopic_all_sources.py ==========
+
+
+import pandas as pd
+from pathlib import Path
+import re
+
+# ==========================================
+# KONFIGURASI FILE
+# ==========================================
+
+BASE_DIR = Path(__file__).resolve().parent
+
+SOURCES = {
+    "ANTARA": {
+        "input": "data_center_antaranews_business_insight.csv",
+        "output": "data_center_antaranews_with_subtopic.csv",
+    },
+    "KATADATA": {
+        "input": "data_center_katadata_business_insight.csv",
+        "output": "data_center_katadata_with_subtopic.csv",
+    },
+    "KOMPAS": {
+        "input": "data_center_kompas_business_insight.csv",
+        "output": "data_center_kompas_with_subtopic.csv",
+    },
+}
+
+
+# ==========================================
+# HELPER
+# ==========================================
+
+def clean_text(value):
+    if pd.isna(value):
+        return ""
+
+    return re.sub(r"\s+", " ", str(value)).strip().lower()
+
+
+def contains_keyword(text, keywords):
+    return any(keyword in text for keyword in keywords)
+
+
+# ==========================================
+# KLASIFIKASI SUBTOPIC
+# ==========================================
+
+def determine_subtopic(row):
+    title = clean_text(row.get("title", ""))
+    summary = clean_text(row.get("summary", ""))
+
+    # Mendukung format ANTARA maupun Katadata/KOMPAS
+    content = clean_text(row.get("content_clean", ""))
+
+    if not content:
+        content = clean_text(row.get("content", ""))
+
+    primary_text = f"{title} {summary}"
+    full_text = f"{primary_text} {content}"
+
+    # 1. Transfer Teknologi
+    if contains_keyword(primary_text, [
+        "transfer teknologi",
+        "alih teknologi",
+        "peningkatan kompetensi sdm",
+        "kemampuan nasional",
+        "tenaga kerja lokal",
+    ]):
+        return "Transfer Teknologi"
+
+    # 2. Konektivitas Digital
+    if contains_keyword(primary_text, [
+        "konektivitas digital",
+        "konektivitas jaringan",
+        "jaringan telekomunikasi",
+        "konektivitas internet",
+    ]):
+        return "Konektivitas Digital"
+
+    # 3. Teknologi Pendinginan
+    if contains_keyword(primary_text, [
+        "liquid cooling",
+        "pendingin cair",
+        "direct to chip",
+        "teknologi pendinginan",
+        "sistem pendingin",
+    ]):
+        return "Teknologi Pendinginan"
+
+    # 4. Kebutuhan Energi
+    if contains_keyword(primary_text, [
+        "kebutuhan listrik",
+        "pasokan listrik",
+        "pasok listrik",
+        "suplai listrik",
+        "daya listrik",
+        "panas bumi",
+        "geothermal",
+        "energi terbarukan",
+        "green data center",
+        "krisis listrik",
+        "boros listrik",
+        "pasokan energi",
+        "kebutuhan energi",
+        "megawatt",
+        "gigawatt",
+        "mva",
+        "listrik baseload",
+    ]):
+        return "Kebutuhan Energi"
+
+    # 5. Infrastruktur AI
+    if contains_keyword(primary_text, [
+        "infrastruktur ai",
+        "ai data center",
+        "data center ai",
+        "ai factory",
+        "gpu",
+        "komputasi ai",
+        "chip ai",
+        "chip semikonduktor",
+        "infrastruktur kecerdasan buatan",
+        "pusat data ai",
+    ]):
+        return "Infrastruktur AI"
+
+    # Isi artikel dipakai sebagai fallback apabila judul
+    # dan ringkasan belum menunjukkan kategori yang spesifik.
+    if contains_keyword(primary_text, [
+        "data center",
+        "pusat data",
+    ]):
+        if contains_keyword(full_text, [
+            "ai factory",
+            "infrastruktur ai",
+            "gpu untuk ai",
+            "komputasi ai",
+            "infrastruktur kecerdasan buatan",
+        ]):
+            return "Infrastruktur AI"
+
+    # 6. Cloud Computing
+    if contains_keyword(primary_text, [
+        "cloud computing",
+        "layanan cloud",
+        "cloud service",
+        "komputasi awan",
+        "cloud provider",
+        "penyedia cloud",
+    ]):
+        return "Cloud Computing"
+
+    # 7. Regulasi dan Perizinan
+    if contains_keyword(primary_text, [
+        "perizinan",
+        "izin pembangunan",
+        "izin proyek",
+        "regulasi",
+        "kebijakan pemerintah",
+        "aturan pemerintah",
+        "moratorium",
+        "rekomendasi kebijakan",
+        "amdal",
+        "persetujuan lingkungan",
+    ]):
+        return "Regulasi dan Perizinan"
+
+    # 8. Investasi dan Pendanaan
+    if contains_keyword(primary_text, [
+        "investasi",
+        "investor",
+        "pendanaan",
+        "funding",
+        "danantara",
+        "peluang investasi",
+        "minat investor",
+        "suntikan dana",
+        "modal proyek",
+        "pembelian saham",
+        "foreign direct investment",
+        "penanaman modal",
+    ]):
+        return "Investasi dan Pendanaan"
+
+    # 9. Infrastruktur Data Center
+    if contains_keyword(full_text, [
+        "data center",
+        "pusat data",
+    ]):
+        return "Infrastruktur Data Center"
+
+    # 10. Kategori cadangan
+    return "Lainnya"
+
+
+# ==========================================
+# PROSES SEMUA SUMBER
+# ==========================================
+
+def main():
+    print("=" * 50)
+    print("KLASIFIKASI SUBTOPIC SEMUA SUMBER")
+    print("=" * 50)
+
+    for source, config in SOURCES.items():
+        input_path = BASE_DIR / config["input"]
+        output_path = BASE_DIR / config["output"]
+
+        if not input_path.exists():
+            print(f"\n[LEWATI] {source}: file tidak ditemukan")
+            print(f"File: {input_path}")
+            continue
+
+        try:
+            df = pd.read_csv(input_path)
+
+            if "title" not in df.columns:
+                print(f"\n[LEWATI] {source}: kolom title tidak ditemukan")
+                continue
+
+            # Klasifikasi ulang ke kolom baru.
+            # File input tidak ditimpa.
+            df["subtopic"] = df.apply(determine_subtopic, axis=1)
+
+            df.to_csv(output_path, index=False, encoding="utf-8-sig")
+
+            print(f"\nSumber: {source}")
+            print(f"Jumlah artikel: {len(df)}")
+            print("Distribusi subtopic:")
+            print(df["subtopic"].value_counts(dropna=False).to_string())
+            print(f"Output: {output_path.name}")
+
+        except Exception as error:
+            print(f"\n[ERROR] {source}: {error}")
+
+    print("\n" + "=" * 50)
+    print("PROSES SELESAI")
+    print("=" * 50)
+
+
+if __name__ == "__main__":
+    main()
+
+
+========== classify_subtopic_pipeline.py ==========
+
+
+import sys
+from pathlib import Path
+
+import pandas as pd
+from classify_subtopic_all_sources import determine_subtopic
+
+
+PIPELINE_DIR = Path(__file__).resolve().parent
+
+SOURCE_FILES = {
+    "antaranews": "data_center_antaranews_business_insight.csv",
+    "katadata": "data_center_katadata_business_insight.csv",
+    "kompas": "data_center_kompas_business_insight.csv",
+}
+
+
+def main():
+    if len(sys.argv) != 2 or sys.argv[1] not in SOURCE_FILES:
+        raise ValueError(
+            "Pilih sumber: antaranews, katadata, atau kompas"
+        )
+
+    source = sys.argv[1]
+    csv_file = PIPELINE_DIR / SOURCE_FILES[source]
+
+    if not csv_file.exists():
+        raise FileNotFoundError(f"CSV tidak ditemukan: {csv_file}")
+
+    df = pd.read_csv(csv_file, encoding="utf-8-sig")
+    df["subtopic"] = df.apply(determine_subtopic, axis=1)
+
+    df.to_csv(csv_file, index=False, encoding="utf-8-sig")
+
+    print(f"Sumber: {source}")
+    print(f"Total artikel: {len(df)}")
+    print("\nDistribusi subtopic:")
+    print(df["subtopic"].value_counts(dropna=False).to_string())
+    print("\nKlasifikasi selesai.")
+
+
+if __name__ == "__main__":
+    main()
+
+
+========== load_postgresql_antara.py ==========
+
+
+import os
+import time
+import pandas as pd
+import psycopg2
+from psycopg2.extras import execute_values
+from pathlib import Path
+
+
+# ==========================================
+# KONFIGURASI
+# ==========================================
+
+PIPELINE_DIR = Path("/opt/airflow/sector-growth-pipeline/pipelines/data_center_cloud")
+CSV_FILE = PIPELINE_DIR / "data_center_antaranews_business_insight.csv"
+
+DB_CONFIG = {
+    "host": os.getenv("POSTGRES_HOST"),
+    "port": int(os.getenv("POSTGRES_PORT", 5432)),
+    "dbname": os.getenv("POSTGRES_DB"),
+    "user": os.getenv("POSTGRES_USER"),
+    "password": os.getenv("POSTGRES_PASSWORD"),
+    "sslmode": os.getenv("POSTGRES_SSLMODE", "require"),
+}
+
+
+# ==========================================
+# KONEKSI DATABASE DENGAN RETRY
+# ==========================================
+
+def connect_with_retry(max_retries=5):
+    for attempt in range(1, max_retries + 1):
+        try:
+            print(f"Mencoba koneksi Neon ({attempt}/{max_retries})...")
+
+            config = DB_CONFIG.copy()
+            config["connect_timeout"] = 20
+
+            conn = psycopg2.connect(**config)
+
+            print("Koneksi Neon berhasil!")
+            return conn
+
+        except psycopg2.OperationalError as e:
+            print(f"Koneksi gagal: {e}")
+
+            if attempt == max_retries:
+                raise
+
+            wait_time = 15 * attempt
+            print(f"Mencoba kembali dalam {wait_time} detik...")
+            time.sleep(wait_time)
+
+
+TARGET_COLUMNS = [
+    "title",
+    "published_date",
+    "summary",
+    "article_url",
+    "image_url",
+    "source",
+    "tag",
+    "sector",
+    "topic",
+    "relevance",
+    "relevance_score",
+    "technology",
+    "investment_value",
+    "investment_type",
+    "capacity",
+    "capacity_type",
+    "company",
+    "organization",
+    "project_location",
+    "insight_type",
+    "subtopic",
+    "content",
+]
+
+
+# ==========================================
+# PROSES LOAD
+# ==========================================
+
+print("====================================")
+print("LOAD DATA ANTARA KE POSTGRESQL")
+print("====================================")
+
+if not CSV_FILE.exists():
+    raise FileNotFoundError(f"CSV tidak ditemukan: {CSV_FILE}")
+
+df = pd.read_csv(CSV_FILE, encoding="utf-8-sig")
+print(f"Data dari CSV: {len(df)} artikel")
+
+for column in TARGET_COLUMNS:
+    if column not in df.columns:
+        df[column] = None
+
+if (
+    df["subtopic"].isna().any()
+    or df["subtopic"].astype(str).str.strip().eq("").any()
+):
+    raise ValueError(
+        "Ada artikel tanpa subtopic. Periksa task classify_subtopic_antaranews."
+    )
+
+print("\nDistribusi subtopic:")
+print(df["subtopic"].value_counts(dropna=False).to_string())
+
+df = df[TARGET_COLUMNS]
+df = df.astype(object).where(pd.notnull(df), None)
+
+
+# ==========================================
+# INSERT / UPSERT
+# ==========================================
+
+conn = connect_with_retry()
+
+try:
+    with conn.cursor() as cursor:
+
+        columns = ", ".join(TARGET_COLUMNS)
+
+        update_columns = [
+            column for column in TARGET_COLUMNS
+            if column not in ("article_url", "subtopic")
+        ]
+
+        update_assignments = [
+            f"{column} = EXCLUDED.{column}"
+            for column in update_columns
+        ]
+
+        update_assignments.append("""
+            subtopic = CASE
+                WHEN arza_data_center_news.subtopic IS NULL
+                     OR BTRIM(arza_data_center_news.subtopic) = ''
+                THEN EXCLUDED.subtopic
+                ELSE arza_data_center_news.subtopic
+            END
+        """)
+
+        update_clause = ", ".join(update_assignments)
+
+        query = f"""
+            INSERT INTO arza_data_center_news ({columns})
+            VALUES %s
+            ON CONFLICT (article_url)
+            DO UPDATE SET
+                {update_clause};
+        """
+
+        values = [
+            tuple(row[column] for column in TARGET_COLUMNS)
+            for _, row in df.iterrows()
+        ]
+
+        if values:
+            execute_values(cursor, query, values)
+
+        conn.commit()
+
+        print(f"\nData berhasil di-load: {len(values)} artikel")
+        print("Mode: INSERT / UPDATE berdasarkan article_url")
+        print("Subtopic dibaca dari hasil task klasifikasi.")
+        print("Subtopic lama yang sudah terisi dipertahankan.")
+
+except Exception:
+    conn.rollback()
+    raise
+
+finally:
+    conn.close()
+
+print("====================================")
+print("LOAD POSTGRESQL SELESAI")
+print("====================================")

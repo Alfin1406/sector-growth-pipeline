@@ -248,3 +248,6 @@ raw_data/
 /data/bkpm/processed/
 /data/bkpm/reports/
 /raw_data/
+
+# Database backups
+/backups/

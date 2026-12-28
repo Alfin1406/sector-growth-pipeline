@@ -32,6 +32,7 @@ class ArzaJobPortal(Base):
 
     job_title = Column(Text, nullable=False)
     company = Column(Text)
+
     sector = Column(String(150))
     location = Column(Text)
     salary = Column(Text)
@@ -61,6 +62,8 @@ class ArzaJobPortal(Base):
     date_posted = Column(Date)
     published_date = Column(Date)
     deadline = Column(Date)
+    closing_date = Column(Date)
+    posting_date = Column(Date)
     announcement_date = Column(Date)
     application_period = Column(Text)
 
@@ -68,21 +71,17 @@ class ArzaJobPortal(Base):
     application_url = Column(Text)
 
     status = Column(
-    String(20),
-    nullable=False,
-    default="UNKNOWN",
-    server_default="UNKNOWN",
+        String(20),
+        nullable=False,
+        default="UNKNOWN",
+        server_default="UNKNOWN",
     )
 
     scraped_at = Column(DateTime(timezone=True))
     raw_data = Column(JSON)
 
-    created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
-    updated_at = Column(
-        DateTime(timezone=True),
-        default=datetime.utcnow,
-        onupdate=datetime.utcnow,
-    )
+    created_at = Column(DateTime(timezone=True))
+    updated_at = Column(DateTime(timezone=True))
 
     __table_args__ = (
         UniqueConstraint(

@@ -6,14 +6,15 @@ from sqlalchemy import (
     Boolean,
     Column,
     DateTime,
-    Integer,
     Index,
+    Integer,
     Numeric,
     String,
     Text,
     UniqueConstraint,
     text,
 )
+
 from sqlalchemy.dialects.postgresql import JSONB
 
 from database.models import Base
